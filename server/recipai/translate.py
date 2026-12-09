@@ -74,7 +74,7 @@ _FRAC = "½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞"
 _NUM = rf"(?:\d+\s+\d+\s*/\s*\d+|\d+\s*[{_FRAC}]|\d+\s*/\s*\d+|[{_FRAC}]|\d+(?:[.,]\d+)?)"
 _UNITS = (
     # Eerst de langere vormen uit andere talen, anders wint "c." (cup) bij "1 c. à soupe"
-    r"c\.\s?à\.?\s?s\.?|c\.\s?à\.?\s?c\.?|c\.\s?à\s(?:soupe|café)|cuill[eè]res?\sà\s(?:soupe|café)|colher(?:es)?\sde\s(?:sopa|chá)"
+    r"càs|càc|c\.\s?à\.?\s?s\.?|c\.\s?à\.?\s?c\.?|c\.\s?à\s(?:soupe|café)|cuill[eè]res?\sà\s(?:soupe|café)|colher(?:es)?\sde\s(?:sopa|chá)"
     r"|cups?|c\.|tablespoons?|tbsps?\.?|tbs\.?|tbl\.?|T|Tb|teaspoons?|tsps?\.?|t|fluid ounces?|fl\.? ?oz\.?|pints?|pt\.?|quarts?|qt\.?"
     r"|gallons?|gal\.?|ounces?|oz\.?|pounds?|lbs?\.?|sticks?|inch(?:es)?|in\.|milliliters?|millilitres?|ml\.?|mL|centiliters?|cl\.?"
     r"|deciliters?|dl\.?|liters?|litres?|l\.?|L|ltr\.?|milligrams?|mg\.?|grammes?|grams?|gr\.?|g\.?|kilograms?|kilos?|kg\.?"

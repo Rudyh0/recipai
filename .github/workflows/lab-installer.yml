@@ -35,7 +35,7 @@ jobs:
             https://recipai.test/api/translate | tee /tmp/vertaald.json
           grep -q '200 g boter' /tmp/vertaald.json
           grep -qi 'chocolade' /tmp/vertaald.json
-          ls -la /var/lib/recipai/modellen
+          sudo ls -la /var/lib/recipai/modellen
       - name: Bijwerken en opnieuw installeren
         run: |
           set -euxo pipefail
@@ -50,7 +50,7 @@ jobs:
           sudo bash install.sh --verwijder --ja
           if systemctl is-active --quiet recipai-server; then exit 1; fi
           test ! -d /opt/recipai
-          test ! -d /var/lib/recipai/modellen
+          sudo test ! -d /var/lib/recipai/modellen
       - name: Logboek bij problemen
         if: failure()
         run: sudo journalctl -u recipai-server --no-pager | tail -n 100

@@ -35,10 +35,11 @@ def overlap(expected, got):
 
 def words_recall(expected, got, page_words=None):
     """Welk deel van de woorden uit de verwachte bereiding staat in onze bereiding? (en niet 3x te veel tekst)"""
-    ew = [w for w in norm(" ".join(expected)).split() if page_words is None or w in page_words]
+    alle = [w for w in norm(" ".join(expected)).split() if page_words is None or w in page_words]
+    ew = [w for w in alle if not w.isdigit()]  # stapnummers tellen niet mee
     gw = norm(" ".join(got)).split()
     if not ew: return 1.0
-    if not gw or len(gw) > 3 * len(ew) + 50: return 0.0
+    if not gw or len(gw) > 3 * len(alle) + 50: return 0.0
     gs = set(gw)
     return sum(1 for w in ew if w in gs) / len(ew)
 
@@ -130,9 +131,16 @@ for site, page in selectie:
 
 ongeldige = [r for r in rows if r["ongeldig"]]
 rows = [r for r in rows if not r["ongeldig"]]
+_bp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "beoordeling.json")
+beoordeling = json.load(open(_bp, encoding="utf-8")) if os.path.exists(_bp) else {}
+testfouten = [r for r in rows if not r["ok"] and r["page"][: -len(".testhtml")] in beoordeling]
 okc = sum(r["ok"] for r in rows)
 print(f"\n{okc}/{len(rows)} recepten goed uitgelezen" + (f" ({len(ongeldige)} ongeldig testgeval niet meegeteld: "
-      + ", ".join(r["page"] for r in ongeldige) + ")" if ongeldige else "") + "\n")
+      + ", ".join(r["page"] for r in ongeldige) + ")" if ongeldige else ""))
+if testfouten:
+    print(f"Waarvan {len(testfouten)} afwijking door een fout in de verwachting (beoordeling.json): "
+          + ", ".join(r["page"] for r in testfouten) + f"  =>  echte fouten: {len(rows) - okc - len(testfouten)}")
+print()
 langs = {}
 for r in rows: langs.setdefault((r["lang"] or "?").split("-")[0], []).append(r["ok"])
 print("Per taal:", ", ".join(f"{k} {sum(v)}/{len(v)}" for k, v in sorted(langs.items(), key=lambda x: -len(x[1]))))
@@ -143,6 +151,6 @@ print(f"Gemiddeld {sum(r['ms'] for r in rows)/len(rows):.0f} ms per pagina, met 
 print("\nNiet (helemaal) goed:")
 for r in rows:
     if not r["ok"]:
-        print(f"  {r['page']:<34} {r['lang']:<6} {r['method']:<10} titel={'ja' if r['title_ok'] else 'NEE'} ingr={r['ing']} ({r['n_got']}/{r['n_exp']}) stappen={r['steps']} {r['err']}")
+        print(("  [testfout] " if r in testfouten else "  ") + f"{r['page']:<34} {r['lang']:<6} {r['method']:<10} titel={'ja' if r['title_ok'] else 'NEE'} ingr={r['ing']} ({r['n_got']}/{r['n_exp']}) stappen={r['steps']} {r['err']}")
 json.dump(rows, open("/tmp/corpus_rows.json", "w"), indent=1)
 json.dump(lines_out, open("/tmp/corpus_ingredients.json", "w"), ensure_ascii=False)

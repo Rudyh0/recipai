@@ -1,0 +1,6 @@
+{
+  "_uitleg": "Testgevallen waarvan de verwachting (uit recipe-scrapers) aantoonbaar niet klopt, met de reden. Ze tellen niet als fout van RecipAI, maar worden apart gemeld. Alleen toevoegen na controle van de pagina zelf.",
+  "30seconds_com_1_1": "Verwachting telt de tips onder het recept en de gelinkte 'Helpful Products' (tang, snijplank) als ingrediënten; op de pagina staan onder 'Ingredients' alleen asperges en kalkoenbacon.",
+  "www_24kitchen_nl_1_1": "Verwachte bereiding bestaat alleen uit de zes tussenkopjes ('Coquelet', 'Bospeenmayonaise', ...), zonder de stappen zelf; RecipAI geeft de kopjes met alle stappen.",
+  "vegansociety_com_1_1": "Verwachting heeft alleen de onderste laag (7 ingrediënten); de pagina heeft drie lagen (Bottom, Middle, Top Layer) met 13 ingrediënten, die RecipAI alle drie geeft."
+}

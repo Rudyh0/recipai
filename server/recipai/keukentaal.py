@@ -250,6 +250,9 @@ NL_CORRECTIES = [
     (r"\b[Bb]elijn\b", _vervang("bekleed")), (r"\bhalf en half\b", "koffieroom"), (r"\bbekers\b", "kopjes"), (r"\bbeker\b", "kopje"),
     (r"\bbakken soda\b", "zuiveringszout"), (r"\ball-purpose bloem\b", "bloem"),
     (r"\b[Gg]rate\b", _vervang("rasp")), (r"\b[Ww]rap\b", _vervang("wikkel")),
+    # Samenstellingen schrijf je aan elkaar: "chocolade cake" -> "chocoladecake"
+    (r"\b(chocolade|appel|citroen|kaas|room|boter|pinda|kokos|amandel|wortel|aardbeien|bosbessen|frambozen)"
+     r" (cake|taart|saus|mousse|koekjes|koekje|reep|repen|stukjes|schilfers|crème|roomijs|melk|pasta|soep|salade|brood)\b", r"\1\2"),
     (r",\s*verzacht\b", ", zacht"), (r"\bverzachte (boter|roomboter|roomkaas)\b", r"zachte \1"),
     # "Voeg peterselie." mist het tweede deel van het werkwoord
     (r"(?<!\w)(Voeg (?:(?!toe\b|bij\b|samen\b)[^\s,.!?;:]+ ){0,4}(?!toe\b|bij\b|samen\b)[^\s,.!?;:]+)(?=[.!?]|$)", r"\1 toe"),

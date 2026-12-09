@@ -313,11 +313,13 @@ def split_ingredients(items):
         flat.extend(_explode(raw))
     flat = _drop_second_version([clean_line(x) for x in flat if isinstance(x, str) and clean_line(x)])
     groups = [{"name": "", "items": []}]
+    # Kopjes in hoofdletters ("TO SERVE", "DRESSING"), maar alleen als de rest van de lijst dat niet is
+    hoofdletters = [x for x in flat if re.search(r"[^\W\d_]{3}", x) and x.upper() == x and not _DIGIT.search(x)]
     for line in flat:
         if not line:
             continue
-        if _HEADER_RE.match(line):
-            groups.append({"name": line.rstrip(":").strip(), "items": []})
+        if _HEADER_RE.match(line) or (line in hoofdletters and len(line) <= 30 and len(hoofdletters) <= max(1, len(flat) // 4)):
+            groups.append({"name": line.rstrip(":：").strip(), "items": []})
             continue
         groups[-1]["items"].append(line)
     return [g for g in groups if g["items"]]
@@ -644,6 +646,16 @@ STEP_RE = re.compile(r"^[\W\d_]*(?:de\s+|the\s+|die\s+|la\s+|les\s+)?"
 HEADING_TAGS = {"h1", "h2", "h3", "h4", "h5", "h6", "strong", "b", "p", "div", "span", "dt", "header", "summary", "button", "label"}
 
 
+_CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]")
+# "1. Stap", "2) Stap", "3 - Stap", en in Chinees/Japans/Koreaans ook "1 把调味料...": een genummerde stap
+_GENUMMERD = re.compile(r"^\d{1,2}\s*[-.)–:]\s*\S|^\d{1,2}\s+(?=[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af])")
+
+
+def _lengte(t):
+    """Lengte van een tekst, waarbij Chinese, Japanse en Koreaanse tekens dubbel tellen (die zeggen per teken meer)."""
+    return len(t) + len(_CJK.findall(t))
+
+
 def _list_items(lst):
     items = []
     if lst.tag == "table":
@@ -719,8 +731,10 @@ def _row_text(n):
             if isinstance(c, str):
                 if c.strip():
                     parts.append(c.strip())
-            elif c.tag not in SKIP_TEXT and c.tag not in ("input", "img", "svg", "form", "button", "select"):
-                walk(c)
+            elif (c.tag not in SKIP_TEXT and c.tag not in ("input", "img", "svg", "form", "button", "select")
+                  and c.get("role").lower() not in ("dialog", "tooltip")
+                  and not re.search(r"tooltip|popover|tip__card|tippy|modal", c.get("class").lower())):
+                walk(c)  # (uitklapbare tips en pop-ups bij een ingrediënt horen niet bij de regel)
         # Hoeveelheid met de eenheid in een data-attribuut (sites met een eenhedenknop)
         if own and re.fullmatch(r"[\d.,/½¼¾⅓⅔⅛ ]+", own):
             unit = next((v for k, v in x.attrs.items() if re.fullmatch(r"data-(?:[\w]+-)?unit", k) and v), "")
@@ -747,9 +761,10 @@ def _row_ingredient_groups(root):
                 continue  # een kopje in het blok is geen ingrediënt
             has_box = any(x.tag == "input" and x.get("type").lower() == "checkbox" for x in c.iter())
             cls = c.get("class").lower()
-            inner = any("ingredient" in x.get("class").lower() for x in c.iter() if x is not c)
-            if any(x.tag in ("select", "button", "form") for x in c.iter()) and "ingredient" not in cls:
-                continue  # bediening (porties, eenheden), tenzij het een ingrediënt met een winkelknopje is
+            inner = any("ingredient" in x.get("class").lower() for x in c.iter()
+                        if x is not c and x.tag not in ("select", "option", "input", "button", "form", "label"))
+            if any(x.tag in ("select", "button", "form") for x in c.iter()) and "ingredient" not in cls and not inner:
+                continue  # bediening (porties, eenheden), tenzij het een ingrediënt met een knopje (tip, winkel) is
             if has_box or ("ingredient" in cls and "ingredients" not in cls.split()[:1]) or (inner and c.tag in ("div", "p", "span")):
                 t = _row_text(c)
                 if 0 < len(t) <= 140:
@@ -773,13 +788,24 @@ def _row_ingredient_groups(root):
     los = [b for b in los if not any(_inside(b[0], {id(c[0])}) for c in los if c is not b)]
     for k in (2, 3):
         anc = voorouder(hoofd[0], k)
-        verwant = [b for b in los if _inside(b[0], {id(anc)}, levels=k + 1) and (b[2] or len(b[1]) >= 2)]
-        if verwant:
-            familie = sorted([hoofd] + verwant, key=lambda b: _volgorde(b[0]))
+        verwant = [b for b in los if _inside(b[0], {id(anc)}, levels=k + 1)
+                   and (b[2] or (len(b[1]) >= 2 and sum(1 for x in b[1] if _DIGIT.search(x)) >= 0.5 * len(b[1])))]
+        # Hetzelfde blok in andere eenheden (metrisch/imperial) of nog een keer verborgen: niet nog eens
+        gezien = set(_words(" ".join(hoofd[1])))
+        uniek = []
+        for b in verwant:
+            w = _words(" ".join(b[1]))
+            if w and len(w & gezien) >= 0.7 * len(w):
+                continue
+            gezien |= w
+            uniek.append(b)
+        if uniek:
+            familie = sorted([hoofd] + uniek, key=lambda b: _volgorde(b[0]))
             break
     groepen = []
     for parent, rows, _ in familie:
-        groepen.append({"name": _blok_kopje(parent), "items": rows})
+        for i, g in enumerate(split_ingredients(rows) or []):
+            groepen.append({"name": g["name"] or (_blok_kopje(parent) if i == 0 else ""), "items": g["items"]})
     return groepen
 
 
@@ -793,8 +819,20 @@ def _volgorde(n):
     return pad[::-1]
 
 
+_PORTIES = re.compile(r"(?i)(serves|servings|portions?|porties|personen|yield|makes|portionen|personnes|raciones)\b")
+
+
 def _blok_kopje(parent):
     """Het korte kopje vlak voor een blok rijen (in het blok zelf of een niveau hoger)."""
+    for eerste in [c for c in parent.children if isinstance(c, Node)][:4]:
+        if any(x.tag in ("input", "select", "button") for x in eerste.iter()):
+            continue  # bediening bovenaan het blok (eenheden, porties)
+        if eerste.tag in ("h1", "h2", "h3", "h4", "h5", "h6") and 0 < len(eerste.text()) <= 60:
+            t = eerste.text()
+            if (ING_RE.search(t) and len(t) < 25) or _PORTIES.match(t):
+                return ""
+            return t.rstrip(":：").strip()
+        break
     n = parent
     for _ in range(2):
         if n is None or n.parent is None:
@@ -803,10 +841,12 @@ def _blok_kopje(parent):
         i = next((k for k, c in enumerate(sibs) if c is n), 0)
         for c in reversed(sibs[:i]):
             t = c.text()
+            if any(x.tag in ("input", "select", "button") for x in c.iter()) or _PORTIES.match(t):
+                break  # bediening (aantal porties), geen kopje
             if c.tag in ("h1", "h2", "h3", "h4", "h5", "h6", "strong", "b", "p", "div", "span", "label") and 0 < len(t) <= 60:
                 if ING_RE.search(t) and len(t) < 25:
                     return ""
-                return t.rstrip(":").strip()
+                return t.rstrip(":：").strip()
             if t:
                 break
         n = n.parent
@@ -845,7 +885,7 @@ def _list_with_subgroups(first):
         if STEP_RE.search(txt) and len(txt) < 60:
             break
         if len(txt) <= 60 and c.tag in ("p", "h3", "h4", "h5", "h6", "strong", "b", "div", "span", "dt"):
-            pending = txt.rstrip(":").strip()
+            pending = txt.rstrip(":：").strip()
             continue
         break
     return [g for g in groups if g["items"]]
@@ -924,10 +964,10 @@ def _cluster(nodes, index, first):
             continue
         if ING_RE.search(t) and len(t) < 50:
             break
-        if t.rstrip(":").strip() == cur[0]["name"]:
+        if t.rstrip(":：").strip() == cur[0]["name"]:
             continue  # hetzelfde kopje, nog een keer in een omhullend element
         if heading_ok(t) and not cur[0]["name"]:
-            cur[0]["name"] = t.rstrip(":").strip()
+            cur[0]["name"] = t.rstrip(":：").strip()
             continue
         break
     # Vooruit
@@ -974,14 +1014,14 @@ def _cluster(nodes, index, first):
         t = _own_text(n) or (n.text() if n.tag in ("h1", "h2", "h3", "h4", "h5", "h6", "strong", "b") else "")
         if not t:
             continue
-        if t.rstrip(":").strip() == pending:
+        if t.rstrip(":：").strip() == pending:
             continue
         if heading_ok(t) and not pending:
-            pending = t.rstrip(":").strip()
+            pending = t.rstrip(":：").strip()
             serveer = False
             continue
         if not pending and len(t) <= 40 and _SERVEER.search(t):
-            pending, serveer = t.rstrip(":").strip(), True
+            pending, serveer = t.rstrip(":：").strip(), True
             continue
         break
     groups = before + main + after
@@ -1051,7 +1091,7 @@ def _step_lists_after(nodes, index, ing_list, ingredients, started=False):
         if sum(1 for x in its if JUNK_RE.search(x)) >= len(its) / 2:
             continue
         head = _nearest_heading(nodes, i)
-        avg = sum(len(x) for x in its) / len(its)
+        avg = sum(map(_lengte, its)) / len(its)
         if OTHER_RE.search(head) or ING_RE.search(head) or re.search(r"menu|nav|footer|social|share|comment|review|related", n.classes()):
             if started:
                 break
@@ -1060,7 +1100,7 @@ def _step_lists_after(nodes, index, ing_list, ingredients, started=False):
             if started:
                 break
             continue
-        name = re.sub(r"^\d+\s*[.)]\s*", "", head).rstrip(":").strip() if head and len(head) < 60 and not STEP_RE.search(head) else ""
+        name = re.sub(r"^\d+\s*[.)]\s*", "", head).rstrip(":：").strip() if head and len(head) < 60 and not STEP_RE.search(head) else ""
         out.append({"name": name, "steps": its})
         started = True
         gap = 0
@@ -1086,7 +1126,7 @@ def from_heuristics(root, base_url, meta):
             items = _list_items(lst)
             if not items or len(items) > 80:
                 continue
-            avg = sum(len(i) for i in items) / len(items)
+            avg = sum(map(_lengte, items)) / len(items)
             if min_avg and avg < min_avg:
                 continue
             if min_avg and sum(1 for i in items if re.match(r"^[^:]{2,30}:\s*\S.{0,30}$", i)) >= len(items) / 2:
@@ -1142,7 +1182,7 @@ def from_heuristics(root, base_url, meta):
                 if 0 < len(t) < 50 and PANTRY_RE.search(t):
                     extra = _list_items(lst)
                     if extra and all(len(x) < 80 for x in extra) and not any(extra == g["items"] for g in ing_groups):
-                        ing_groups.append({"name": t.rstrip(":").strip(), "items": extra})
+                        ing_groups.append({"name": t.rstrip(":：").strip(), "items": extra})
                         ingredients += extra
                     break
     rij_groepen = _row_ingredient_groups(root)
@@ -1150,10 +1190,7 @@ def from_heuristics(root, base_url, meta):
     if rows:
         dr = lambda xs: sum(1 for x in xs if re.search(r"[\d½¼¾⅓⅔⅛]", x)) / len(xs) if xs else 0  # noqa: E731
         if not ingredients or not by_heading or (len(rows) >= 0.7 * len(ingredients) and dr(rows) > dr(ingredients) + 0.3):
-            if len(rij_groepen) > 1:
-                ing_groups = rij_groepen
-            else:
-                ing_groups = split_ingredients(rows) or [{"name": "", "items": rows}]
+            ing_groups = rij_groepen  # (al per blok opgesplitst, met kopjes)
             ingredients = [i for g in ing_groups for i in g["items"]]
     steps = _list_items(step_list) if step_list is not None else []
     step_groups = []
@@ -1161,7 +1198,7 @@ def from_heuristics(root, base_url, meta):
         verder = _step_lists_after(nodes, index, step_list, ingredients + steps, started=True)
         if verder:
             head = _nearest_heading(nodes, index[id(step_list)])
-            naam = head.rstrip(":").strip() if head and len(head) < 60 and not STEP_RE.search(head) and not ING_RE.search(head) else ""
+            naam = head.rstrip(":：").strip() if head and len(head) < 60 and not STEP_RE.search(head) and not ING_RE.search(head) else ""
             step_groups = [{"name": naam, "steps": steps}] + verder
             steps = [x for g in step_groups for x in g["steps"]]
 
@@ -1188,10 +1225,10 @@ def from_heuristics(root, base_url, meta):
                         its = _list_items(m)
                         info = sum(1 for x in its if re.match(r"^[^:]{2,30}:\s*\S.{0,30}$", x)) >= len(its) / 2  # "Bereidingstijd: 30 min"
                         if (its and not info and not any(x.tag in ("ul", "ol") for x in m.iter() if x is not m)
-                                and sum(map(len, its)) / len(its) >= 20 and not set(its) <= set(ingredients)
+                                and sum(map(_lengte, its)) / len(its) >= 20 and not set(its) <= set(ingredients)
                                 and not re.search(r"menu|nav|footer|social|share|comment|review|related", m.classes())):
                             head = _nearest_heading(nodes, index[id(m)])
-                            naam = head.rstrip(":").strip() if head and len(head) < 60 and not STEP_RE.search(head) and not ING_RE.search(head) else ""
+                            naam = head.rstrip(":：").strip() if head and len(head) < 60 and not STEP_RE.search(head) and not ING_RE.search(head) else ""
                             groepen.append({"name": naam, "steps": its})
                         genomen.add(id(m))
                         continue
@@ -1200,7 +1237,7 @@ def from_heuristics(root, base_url, meta):
                         vet = [c for c in m.children if not isinstance(c, str) or c.strip()]
                         if len(vet) == 1 and not isinstance(vet[0], str) and vet[0].tag in ("strong", "b"):
                             continue  # een vetgedrukt tussenkopje, geen stap
-                        if len(t) > 25 or (len(t) > 8 and re.match(r"^\d{1,2}\s*[-.)–:]\s*\S", t)):
+                        if _lengte(t) > 25 or (len(t) > 8 and _GENUMMERD.match(t)):
                             losse.append(t)
                     if sum(len(g["steps"]) for g in groepen) + len(losse) >= 60:
                         break
@@ -1229,7 +1266,7 @@ def from_heuristics(root, base_url, meta):
                 break
             if m.tag == "p" and not any(isinstance(a, Node) and a.tag == "p" for a in m.children):
                 t = m.text()
-                if len(t) > 40 or (len(t) > 8 and re.match(r"^\d{1,2}\s*[-.)–:]\s*\S", t)):
+                if _lengte(t) > 40 or (len(t) > 8 and _GENUMMERD.match(t)):
                     steps.append(t)
                 elif steps and len(t) > 0:
                     break
@@ -1509,6 +1546,8 @@ def finalize(r, url, meta):
         t = re.sub(r"\s+(?:Recipe|Recept|Rezept)$", "", t)  # "Best Banana Bread Recipe" -> "Best Banana Bread"
     r["title"] = t
     r["title"] = r.get("title", "")[:200]
+    for g in r.get("ingredient_groups") or []:
+        g["items"] = [re.sub(r"^(\d+(?:[.,]\d+)?|[½¼¾⅓⅔⅛])(?=[^\W\d_]{2,})", r"\1 ", x) for x in g.get("items") or []]
     # Stappen die zelf al genummerd zijn ("1 Was het vlees", "2 Marineer ..."): het nummer toont de app al
     for g in r.get("instruction_groups") or []:
         st = g.get("steps") or []
@@ -1597,7 +1636,7 @@ def _text_fallback(root):
         genummerd = genummerd or bool(nummer)
         al_stappen = any(g["steps"] for g in groepen)
         if x.endswith(":") and len(x) <= 30 and not nummer and not STEP_RE.search(x) and not ING_RE.search(x):
-            groepen.append({"name": x.rstrip(":").strip(), "steps": []})  # tussenkopje ("Deeg:", "Vulling:")
+            groepen.append({"name": x.rstrip(":：").strip(), "steps": []})  # tussenkopje ("Deeg:", "Vulling:")
             continue
         if len(x) < 25 and al_stappen:
             break
