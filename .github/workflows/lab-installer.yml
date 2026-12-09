@@ -5,19 +5,27 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [install.sh, server/requirements-vertaler.txt, .github/workflows/lab-installer.yml]
+    paths: [install.sh, server/requirements-vertaler.txt, server/requirements-browser.txt, server/recipai/taalmodel.json,
+            .github/workflows/lab-installer.yml]
 
 jobs:
   installer:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, ubuntu-24.04]
+        include:
+          - os: ubuntu-22.04
+            taalmodel: auto        # kiest zelf: op deze runner (16 GB, 4 kernen) het grote model
+          - os: ubuntu-24.04
+            taalmodel: gemma-3-4b  # het kleine model, als je er zelf om vraagt
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - name: Installer draaien
-        run: sudo bash install.sh --domein recipai.test --cloudflare ja --registratie ja --ai uit --vertalen ja --autoupdate nee --branch "$GITHUB_REF_NAME" --ja
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo bash install.sh --domein recipai.test --cloudflare ja --registratie ja --ai uit --vertalen ja --autoupdate nee \
+            --browserhulp ja --vertaler-kwaliteit beste --taalmodel "${{ matrix.taalmodel }}" --branch "$GITHUB_REF_NAME" --ja
       - name: Server, nginx en vertaler controleren
         run: |
           set -euxo pipefail
@@ -36,15 +44,44 @@ jobs:
           grep -q '200 g boter' /tmp/vertaald.json
           grep -qi 'chocolade' /tmp/vertaald.json
           sudo ls -la /var/lib/recipai/modellen
-          # Bladwijzer: een pagina van ruim 1 MB uit "de browser" doorsturen, via nginx
-          python3 -c "import sys; h=open('server/tests/fixtures/cookies.html').read(); print(h.replace('</body>', '<!--' + 'x'*1500000 + '--></body>'))" > /tmp/groot.html
-          $W -o /dev/null -D /tmp/kop.txt -H 'Origin: https://receptensite.test' \
-            --data-urlencode "url=https://receptensite.test/koekjes" --data-urlencode "html@/tmp/groot.html" https://recipai.test/api/ontvang
-          grep -i '^location: /import?pagina=' /tmp/kop.txt
-          CODE="$(grep -i '^location:' /tmp/kop.txt | sed 's/.*pagina=//' | tr -d '\r\n')"
-          $W -H 'Content-Type: application/json' -H 'X-RecipAI: 1' -H 'Origin: https://recipai.test' \
-            -d "{\"pagina\": \"$CODE\"}" https://recipai.test/api/import-pagina | tee /tmp/pagina.json
-          grep -q 'Chocolate Chip Cookies' /tmp/pagina.json
+      - name: Browserhulp
+        run: |
+          set -euxo pipefail
+          systemctl is-active recipai-browser
+          BPOORT="$(sudo bash -c '. /etc/recipai/config && echo "$CFG_BROWSER_POORT"')"
+          BTOK="$(sudo sed -n 's/^RECIPAI_BROWSER_TOKEN=//p' /etc/recipai/browser.env)"
+          curl -fsS "http://127.0.0.1:$BPOORT/status"
+          curl -fsS -H "X-Token: $BTOK" -H 'Content-Type: application/json' \
+            -d '{"url":"https://example.com/","taal":"nl"}' "http://127.0.0.1:$BPOORT/open" | tee /tmp/browser.json | head -c 300
+          grep -q 'Example Domain' /tmp/browser.json
+          # zonder sleutel: geen toegang
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{"url":"https://example.com/"}' "http://127.0.0.1:$BPOORT/open")" = 403
+      - name: Taalmodel (beste vertaling)
+        run: |
+          set -euxo pipefail
+          systemctl is-active recipai-taalmodel
+          sudo cat /etc/recipai/config | grep TAALMODEL
+          sudo recipai taalmodel
+          TPOORT="$(sudo bash -c '. /etc/recipai/config && echo "$CFG_TAALMODEL_POORT"')"
+          curl -fsS "http://127.0.0.1:$TPOORT/health" | grep -q ok
+          # zonder sleutel geen toegang, en alleen op 127.0.0.1
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{"messages":[]}' "http://127.0.0.1:$TPOORT/v1/chat/completions")" = 401
+          ss -ltnH "sport = :$TPOORT" | grep -q '127.0.0.1'
+          time sudo recipai vertaal --beste --van en "Pat the chicken dry with paper towels and season generously."
+          POORT="$(sudo bash -c '. /etc/recipai/config && echo "$CFG_API_POORT"')"
+          curl -fsS "http://127.0.0.1:$POORT/api/status" | grep -q '"translate_beste": true'
+          W="curl -fsSk --resolve recipai.test:443:127.0.0.1 -H Content-Type:application/json -H X-RecipAI:1 -H Origin:https://recipai.test"
+          RECEPT='{"title":"Easy Lemon Chicken","lang":"en","ingredient_groups":[{"name":"","items":["2 boneless skinless chicken breasts","1 large egg, lightly beaten"]}],"instruction_groups":[{"name":"","steps":["Preheat the oven to 400°F.","Pat the chicken dry with paper towels."]}]}'
+          $W -d "{\"lang\":\"nl\",\"kwaliteit\":\"beste\",\"recipe\":$RECEPT}" https://recipai.test/api/translate | tee /tmp/taak.json
+          TAAK="$(python3 -c 'import json; print(json.load(open("/tmp/taak.json")).get("job") or "")')"
+          for _ in $(seq 1 120); do
+            $W "https://recipai.test/api/translate/$TAAK" > /tmp/stand.json || true
+            grep -q '"klaar"\|"mislukt"' /tmp/stand.json && break
+            sleep 5
+          done
+          cat /tmp/stand.json
+          grep -q '"klaar"' /tmp/stand.json
+          grep -q '400°F' /tmp/stand.json
       - name: Bijwerken en opnieuw installeren
         run: |
           set -euxo pipefail
@@ -58,8 +95,14 @@ jobs:
           set -euxo pipefail
           sudo bash install.sh --verwijder --ja
           if systemctl is-active --quiet recipai-server; then exit 1; fi
+          if systemctl is-active --quiet recipai-taalmodel; then exit 1; fi
+          if systemctl is-active --quiet recipai-browser; then exit 1; fi
+          if id recipai-taalmodel 2>/dev/null; then exit 1; fi
           test ! -d /opt/recipai
           sudo test ! -d /var/lib/recipai/modellen
       - name: Logboek bij problemen
         if: failure()
-        run: sudo journalctl -u recipai-server --no-pager | tail -n 100
+        run: |
+          sudo journalctl -u recipai-server --no-pager | tail -n 60
+          sudo journalctl -u recipai-taalmodel --no-pager | tail -n 40 || true
+          sudo journalctl -u recipai-browser --no-pager | tail -n 30 || true

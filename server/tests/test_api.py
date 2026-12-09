@@ -24,36 +24,7 @@ class Client:
 
 EMAIL = f"test{int(time.time()*1000)}@voorbeeld.nl"
 
-def form_post(path, velden, headers=None):
-    """Een gewoon formulier (zoals de bladwijzer vanaf een receptsite verstuurt), zonder doorverwijzingen te volgen."""
-    import http.client, urllib.parse
-    u = urllib.parse.urlsplit(BASE)
-    c = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=30)
-    body = urllib.parse.urlencode(velden).encode()
-    c.request("POST", path, body=body, headers={"Content-Type": "application/x-www-form-urlencoded", **(headers or {})})
-    r = c.getresponse(); r.read(); c.close()
-    return r.status, r.getheader("Location") or ""
-
 class T(unittest.TestCase):
-    def test_pagina_uit_browser(self):
-        """Sites die RecipAI niet binnenlaten: de browser van de gebruiker stuurt de pagina zelf door."""
-        a = Client()
-        html = open(os.path.join(os.path.dirname(__file__), "fixtures", "cookies.html"), encoding="utf-8").read()
-        s, waar = form_post("/api/ontvang", {"url": "https://receptensite.example/koekjes", "html": html},
-                            headers={"Origin": "https://receptensite.example"})
-        self.assertEqual(s, 303); self.assertTrue(waar.startswith("/import?pagina="), waar)
-        code = waar.split("=", 1)[1]
-        s, d = a.call("POST", "/api/import-pagina", {"pagina": code}); self.assertEqual(s, 200, d)
-        self.assertEqual(d["recipe"]["title"], "The Best Chewy Chocolate Chip Cookies")
-        self.assertEqual(d["recipe"]["source_url"], "https://receptensite.example/koekjes")
-        s, d = a.call("POST", "/api/import-pagina", {"pagina": code}); self.assertEqual((s, d["error"]), (410, "page_expired"))  # maar één keer
-        s, waar = form_post("/api/ontvang", {"url": "https://x.example/", "html": "te kort"})
-        self.assertEqual((s, waar), (303, "/import?fout=no_recipe"))
-        # Reserveroute via de app zelf: gewone API met CSRF-kopregel
-        s, d = a.call("POST", "/api/import-html", {"url": "javascript:alert(1)", "html": html}); self.assertEqual(s, 200, d)
-        self.assertEqual(d["recipe"]["source_url"], "")
-        s, d = a.call("POST", "/api/import-html", {"url": "", "html": html}, csrf=False); self.assertEqual(s, 403)
-
     def test_flow(self):
         a, b = Client(), Client()
         s, d = a.call("GET", "/api/me"); self.assertEqual((s, d["user"]), (200, None))

@@ -80,6 +80,26 @@ class Nederlands(unittest.TestCase):
         self.assertEqual(self.nl("Voeg de bloem bij het mengsel."), "Voeg de bloem bij het mengsel.")
         self.assertIn("200 °C", self.nl("Verwarm de oven tot 200 degrees C."))
 
+    def test_gemelde_letterlijke_vertalingen(self):
+        # Uit de melding: "huidloze kip", "Licht geslagen ei", "Neem het rundvleesmengsel en vorm in cilindrische vormen"
+        self.assertEqual(self.nl("2 huidloze kipfilets"), "2 kipfilets zonder vel")
+        self.assertEqual(self.nl("botloze huidloze kippendijen"), "kippendijen zonder bot en vel")
+        self.assertEqual(self.nl("Licht geslagen ei"), "Losgeklopt ei")
+        self.assertEqual(self.nl("1 groot ei, licht geslagen"), "1 groot ei, losgeklopt")
+        self.assertEqual(self.nl("Neem het rundvleesmengsel en vorm in cilindrische vormen."),
+                         "Vorm het gehaktmengsel tot langwerpige rolletjes.")
+        self.assertEqual(self.nl("Vorm het deeg in een bal, bedek en laat rusten."), "Vorm het deeg tot een bal, dek af en laat rusten.")
+        self.assertEqual(self.nl("Ontglazuur de pan met het citroensap."), "Blus de pan af met het citroensap.")
+        self.assertEqual(self.nl("Deeg de kip droog met papieren handdoeken."), "Dep de kip droog met keukenpapier.")
+        self.assertEqual(self.nl("Giet de saus erover, keer terug naar de oven en bak tot bubbelig."),
+                         "Giet de saus erover, zet terug in de oven en bak tot het borrelt.")
+        self.assertEqual(self.nl("Klop in de room en sudderen tot de saus dikker wordt."),
+                         "Klop de room erdoor en laat sudderen tot de saus dikker wordt.")
+        self.assertEqual(self.nl("Verwarm de oven voor op 400°F en smeert een ovenschaal licht."),
+                         "Verwarm de oven voor op 400°F en vet een ovenschaal licht in.")
+        self.assertEqual(self.nl("Gemakkelijk doordeweekse citroen kip"), "Makkelijke doordeweekse citroenkip")
+        self.assertEqual(self.nl("Schep de aarde om."), "Schep de aarde om.")  # niets aan de hand: niets veranderen
+
     def test_beste_zin_kiezen(self):
         self.assertEqual(K.kies("Whisk the eggs.", ["Whisk de eieren.", "Klop de eieren."]), "Klop de eieren.")
         self.assertGreater(K.engels_over("Roer de saucepan until smooth"), 0)

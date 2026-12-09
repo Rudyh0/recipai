@@ -103,6 +103,9 @@ export class RecipeView {
       if (this.o.onShowOriginal) {
         note.append(' · ', h('button', { type: 'button', class: 'link-btn', onclick: () => this.o.onShowOriginal() }, t('recipe.showOriginal')));
       }
+      if (this.o.verfijnen) {
+        note.append(' · ', h('span', { class: 'refining', title: t('recipe.refiningHint') }, t('recipe.refining')));
+      }
       head.append(note);
     }
     if (r.description) head.append(h('p', { class: 'recipe-desc' }, r.description));

@@ -15,7 +15,8 @@
 #    - HTTPS: via Let's Encrypt, of met een eigen certificaat achter Cloudflare
 #    - maakt elke nacht een back-up van de database (14 dagen bewaard)
 #    - haalt (als je wilt) elke 10 minuten zelf nieuwe versies op van GitHub
-#    - vertaalt recepten met een eigen vertaler op deze server (geen DeepL, Google of AI van anderen)
+#    - vertaalt recepten met een eigen vertaler op deze server (geen DeepL, Google of AI van anderen);
+#      met genoeg geheugen ook met een eigen taalmodel (llama.cpp) dat de context van het hele recept snapt
 #
 #  Samen met "... en de Duitse streken" en Marble Tycoon op één server:
 #    - alle namen beginnen met recipai (mappen, diensten, nginx-bestanden, gebruiker)
@@ -40,9 +41,16 @@
 #    --ai-model NAAM        model (standaard: claude-haiku-5-5 of gpt-4o-mini)
 #    --vertalen ja|nee      recepten in een andere taal vertalen met de eigen vertaler
 #                           (draait op deze server zelf; haalt eenmalig ±0,6 GB taalmodellen op)
-#    --vertaler-kwaliteit hoog|snel
+#    --vertaler-kwaliteit beste|hoog|snel
+#                           beste: eerst de snelle vertaling, daarna verfijnd door een eigen taalmodel dat het hele
+#                                  recept met context vertaalt (±3 of ±8 GB download; vanaf 8 GB geheugen)
 #                           hoog: vloeiender Nederlands, ±0,8 GB geheugen; snel: ±0,4 GB
 #                           (standaard kiest de installer op basis van het geheugen)
+#    --taalmodel auto|NAAM|uit
+#                           welk taalmodel voor "beste" (standaard auto: Gemma 3 12B vanaf 16 GB geheugen en 4 kernen;
+#                           gemma-3-4b is alleen bedoeld om te testen)
+#    --browserhulp ja|nee   sites die een gewone aanvraag weigeren of het recept pas met JavaScript tonen,
+#                           openen met een eigen headless Chromium op deze server (standaard: ja)
 #    --branch NAAM          GitHub-branch (standaard: main)
 #    --ja                   geen vragen stellen, standaardwaarden gebruiken
 #    --verwijder            RecipAI weer verwijderen
@@ -68,6 +76,12 @@ BEHEER_BIN="/usr/local/bin/$NAAM"
 DATA_DIR="/var/lib/$NAAM"
 BACKUP_DIR="/var/backups/$NAAM"
 VENV_DIR="/opt/$NAAM/venv"
+BROWSERS_DIR="/opt/$NAAM/browsers"
+BROWSER_GEBRUIKER="$NAAM-browser"
+BROWSER_ENV="/etc/$NAAM/browser.env"
+TAALMODEL_DIR="/opt/$NAAM/taalmodel"
+TAALMODEL_GEBRUIKER="$NAAM-taalmodel"
+TAALMODEL_ENV="/etc/$NAAM/taalmodel.env"
 DIENST_GEBRUIKER="$NAAM"
 EERSTE_POORT=8820
 # Andere apps op deze server (alleen lezen, nooit wijzigen)
@@ -130,7 +144,7 @@ normaliseer_jn() {
 
 DOMEIN=""; CLOUDFLARE=""; EMAIL=""; EMAIL_GEZET=0; AUTOUPDATE=""; BRANCH=""; ALLES_JA=0; VERWIJDER=0
 REGISTRATIE=""; AI=""; AI_SLEUTEL=""; AI_SLEUTEL_GEZET=0; AI_URL=""; AI_MODEL=""
-VERTALEN=""; KWALITEIT=""
+VERTALEN=""; KWALITEIT=""; BROWSERHULP=""; TAALMODEL=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -145,6 +159,8 @@ while [ $# -gt 0 ]; do
     --ai-model) AI_MODEL="${2:-}"; shift ;;
     --vertalen) VERTALEN="${2:-}"; shift ;;
     --vertaler-kwaliteit) KWALITEIT="${2:-}"; shift ;;
+    --browserhulp) BROWSERHULP="${2:-}"; shift ;;
+    --taalmodel) TAALMODEL="${2:-}"; shift ;;
     --deepl-sleutel|--deepl-key|--libretranslate-url|--libretranslate-sleutel)
       let_op "$1 wordt niet meer gebruikt: RecipAI vertaalt zelf, zonder diensten van anderen."; shift ;;
     --branch) BRANCH="${2:-}"; shift ;;
@@ -171,10 +187,23 @@ case "$VERTALEN" in
   n|N|nee|Nee|no|uit|off|geen) VERTALEN="nee" ;;
   *) fout "--vertalen moet ja of nee zijn" ;;
 esac
+case "$BROWSERHULP" in
+  "") ;;
+  j|J|ja|Ja|y|yes|aan) BROWSERHULP="ja" ;;
+  n|N|nee|Nee|no|uit|off) BROWSERHULP="nee" ;;
+  *) fout "--browserhulp moet ja of nee zijn" ;;
+esac
 case "$KWALITEIT" in
   ""|hoog|snel) ;;
-  *) fout "--vertaler-kwaliteit moet hoog of snel zijn" ;;
+  beste) KWALITEIT=""; [ -n "$TAALMODEL" ] || TAALMODEL="auto" ;;
+  *) fout "--vertaler-kwaliteit moet beste, hoog of snel zijn" ;;
 esac
+case "$TAALMODEL" in
+  ""|auto) ;;
+  n|N|nee|Nee|no|uit|off|geen) TAALMODEL="uit" ;;
+  *[!a-z0-9.-]*) fout "--taalmodel moet auto, uit of de naam van een model zijn (bijv. gemma-3-4b)" ;;
+esac
+if [ -n "$KWALITEIT" ] && [ -z "$TAALMODEL" ]; then TAALMODEL="uit"; fi  # hoog of snel gekozen: zonder taalmodel
 
 # ------------------------------------------------------------------ controles
 
@@ -215,12 +244,16 @@ if [ "$VERWIJDER" = 1 ]; then
   if [ "$ALLES_JA" = 0 ]; then
     ja_nee "Weet je het zeker? De website, de server en de instellingen worden verwijderd" "n" || { info "Niets gedaan."; exit 0; }
   fi
-  for unit in "$NAAM-update.timer" "$NAAM-backup.timer" "$NAAM-server.service"; do
+  for unit in "$NAAM-update.timer" "$NAAM-backup.timer" "$NAAM-server.service" "$NAAM-browser.service" "$NAAM-taalmodel.service"; do
     systemctl disable --now "$unit" >/dev/null 2>&1 || true
   done
   rm -f "/etc/systemd/system/$NAAM-update.timer" "/etc/systemd/system/$NAAM-update.service" "$UPDATE_BIN" "$BEHEER_BIN" \
         "/etc/systemd/system/$NAAM-backup.timer" "/etc/systemd/system/$NAAM-backup.service" \
-        "/etc/systemd/system/$NAAM-server.service" "/etc/letsencrypt/renewal-hooks/deploy/$NAAM-nginx.sh"
+        "/etc/systemd/system/$NAAM-server.service" "/etc/systemd/system/$NAAM-browser.service" \
+        "/etc/systemd/system/$NAAM-taalmodel.service" \
+        "/etc/letsencrypt/renewal-hooks/deploy/$NAAM-nginx.sh"
+  userdel "$BROWSER_GEBRUIKER" >/dev/null 2>&1 || true
+  userdel "$TAALMODEL_GEBRUIKER" >/dev/null 2>&1 || true
   systemctl daemon-reload || true
   if ja_nee "Ook alle accounts en opgeslagen recepten verwijderen (inclusief back-ups)?" "n"; then
     rm -rf "$DATA_DIR" "$BACKUP_DIR"
@@ -252,6 +285,7 @@ if [ -f "$CONFIG" ]; then
   REGISTRATIE="${REGISTRATIE:-${CFG_REGISTRATIE:-}}"
   BRANCH="${BRANCH:-${CFG_BRANCH:-}}"
   API_POORT="${CFG_API_POORT:-}"
+  TAALMODEL="${TAALMODEL:-${CFG_TAALMODEL:-}}"
 fi
 BRANCH="${BRANCH:-main}"
 
@@ -389,6 +423,40 @@ else
   ok "Eigen vertaler: nee"
 fi
 
+# Beste vertaling: een eigen taalmodel (llama.cpp met een open model) dat het hele recept in één keer vertaalt, met de
+# context erbij. Draait als eigen dienst op deze server (alleen intern) en verfijnt de snelle vertaling op de achtergrond.
+KERNEN="$(nproc 2>/dev/null || echo 1)"
+if [ "$VERTALEN" != "ja" ]; then
+  TAALMODEL="uit"
+elif [ -z "$TAALMODEL" ]; then
+  if [ "$GEHEUGEN_MB" -ge 7000 ] && [ "$KERNEN" -ge 2 ]; then
+    if [ "$ALLES_JA" = 1 ] || [ "$HEEFT_TTY" = 0 ]; then
+      TAALMODEL="auto"
+    else
+      info "Voor de beste vertaling kan RecipAI een eigen taalmodel draaien (llama.cpp met Gemma) dat het hele recept"
+      info "in één keer vertaalt en de context snapt. De snelle vertaling staat er meteen; het taalmodel verfijnt hem."
+      info "Eenmalig ±3 GB (vanaf 8 GB geheugen) of ±8 GB (vanaf 16 GB) ophalen; alles blijft op deze server."
+      if ja_nee "Beste vertaling met een eigen taalmodel?" "j"; then TAALMODEL="auto"; else TAALMODEL="uit"; fi
+    fi
+  else
+    TAALMODEL="uit"
+  fi
+fi
+if [ "$TAALMODEL" = "uit" ]; then ok "Taalmodel voor de beste vertaling: nee"; else ok "Taalmodel voor de beste vertaling: ja ($TAALMODEL)"; fi
+
+# Browserhulp: een eigen headless Chromium voor sites die een gewone aanvraag weigeren (±250 MB schijf, ±300 MB geheugen
+# terwijl hij werkt). Gedraagt zich als een gewone Chrome: geen trucs tegen botdetectie, geen CAPTCHA's oplossen.
+if [ -z "$BROWSERHULP" ]; then
+  if [ -n "${CFG_BROWSERHULP:-}" ]; then
+    BROWSERHULP="$CFG_BROWSERHULP"
+  elif [ "$GEHEUGEN_MB" -ge 1500 ] || [ "$GEHEUGEN_MB" = 0 ]; then
+    BROWSERHULP="ja"
+  else
+    BROWSERHULP="nee"
+  fi
+fi
+ok "Browserhulp voor lastige sites: $BROWSERHULP"
+
 if [ -z "$AUTOUPDATE" ]; then
   if ja_nee "Nieuwe versies automatisch van GitHub halen (elke 10 minuten)?" "j"; then AUTOUPDATE="ja"; else AUTOUPDATE="nee"; fi
 fi
@@ -463,6 +531,50 @@ if [ -z "${API_POORT:-}" ]; then
   while poort_bezet "$API_POORT"; do API_POORT=$((API_POORT + 1)); done
 fi
 ok "Server-poort $API_POORT (alleen intern)"
+BROWSER_POORT="${CFG_BROWSER_POORT:-}"
+if [ -n "$BROWSER_POORT" ] && { [ "$BROWSER_POORT" = "$API_POORT" ] \
+     || { ! systemctl is-active --quiet "$NAAM-browser" 2>/dev/null && poort_bezet "$BROWSER_POORT"; }; }; then
+  BROWSER_POORT=""
+fi
+if [ -z "$BROWSER_POORT" ]; then
+  BROWSER_POORT=$((API_POORT + 1))
+  while poort_bezet "$BROWSER_POORT" || [ "$BROWSER_POORT" = "$API_POORT" ]; do BROWSER_POORT=$((BROWSER_POORT + 1)); done
+fi
+BROWSER_TOKEN="$(sed -n 's/^RECIPAI_BROWSER_TOKEN=//p' "$BROWSER_ENV" 2>/dev/null | head -n 1 || true)"
+[ -n "$BROWSER_TOKEN" ] || BROWSER_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(30))')"
+
+# Taalmodel: welk model past hier (geheugen, processorkernen, vrije schijfruimte), en een eigen poort en sleutel.
+TAALMODEL_NAAM=""
+if [ "$TAALMODEL" != "uit" ]; then
+  if [ "$TAALMODEL" = "auto" ]; then
+    TAALMODEL_NAAM="$(cd "$BRON_DIR/server" && python3 -m recipai taalmodel --kies --map "$TAALMODEL_DIR" 2>/dev/null || echo geen)"
+  elif (cd "$BRON_DIR/server" && python3 -c 'import json, sys
+m = json.load(open("recipai/taalmodel.json", encoding="utf-8"))
+sys.exit(0 if any(x["naam"] == sys.argv[1] for x in m["modellen"]) else 1)' "$TAALMODEL"); then
+    TAALMODEL_NAAM="$TAALMODEL"
+  else
+    fout "Onbekend taalmodel: $TAALMODEL (zie server/recipai/taalmodel.json)"
+  fi
+  if [ -z "$TAALMODEL_NAAM" ] || [ "$TAALMODEL_NAAM" = "geen" ]; then
+    let_op "Geen taalmodel dat op deze server past (geheugen, processor of schijfruimte); de snelle vertaler blijft."
+    TAALMODEL_NAAM=""
+  else
+    ok "Taalmodel: $TAALMODEL_NAAM"
+  fi
+fi
+TAALMODEL_POORT="${CFG_TAALMODEL_POORT:-}"
+if [ -n "$TAALMODEL_POORT" ] && { [ "$TAALMODEL_POORT" = "$API_POORT" ] || [ "$TAALMODEL_POORT" = "$BROWSER_POORT" ] \
+     || { ! systemctl is-active --quiet "$NAAM-taalmodel" 2>/dev/null && poort_bezet "$TAALMODEL_POORT"; }; }; then
+  TAALMODEL_POORT=""
+fi
+if [ -z "$TAALMODEL_POORT" ]; then
+  TAALMODEL_POORT=$((BROWSER_POORT + 1))
+  while poort_bezet "$TAALMODEL_POORT" || [ "$TAALMODEL_POORT" = "$API_POORT" ] || [ "$TAALMODEL_POORT" = "$BROWSER_POORT" ]; do
+    TAALMODEL_POORT=$((TAALMODEL_POORT + 1))
+  done
+fi
+TAALMODEL_SLEUTEL="$(sed -n 's/^LLAMA_API_KEY=//p' "$TAALMODEL_ENV" 2>/dev/null | head -n 1 || true)"
+[ -n "$TAALMODEL_SLEUTEL" ] || TAALMODEL_SLEUTEL="$(python3 -c 'import secrets; print(secrets.token_urlsafe(30))')"
 
 # ------------------------------------------------------------------ instellingen bewaren
 
@@ -482,6 +594,12 @@ mkdir -p "$CONFIG_DIR"
   printf 'CFG_API_POORT=%q\n' "$API_POORT"
   printf 'CFG_VENV_DIR=%q\n' "$VENV_DIR"
   printf 'CFG_KWALITEIT=%q\n' "$KWALITEIT"
+  printf 'CFG_BROWSERHULP=%q\n' "$BROWSERHULP"
+  printf 'CFG_BROWSER_POORT=%q\n' "$BROWSER_POORT"
+  printf 'CFG_TAALMODEL=%q\n' "${TAALMODEL:-uit}"
+  printf 'CFG_TAALMODEL_NAAM=%q\n' "$TAALMODEL_NAAM"
+  printf 'CFG_TAALMODEL_POORT=%q\n' "$TAALMODEL_POORT"
+  printf 'CFG_TAALMODEL_DIR=%q\n' "$TAALMODEL_DIR"
 } > "$CONFIG"
 chmod 600 "$CONFIG"
 
@@ -504,9 +622,20 @@ umask 077
   else
     echo "RECIPAI_TRANSLATE=uit"
   fi
+  if [ "$BROWSERHULP" = "ja" ]; then
+    echo "RECIPAI_BROWSER_URL=http://127.0.0.1:$BROWSER_POORT"
+    echo "RECIPAI_BROWSER_TOKEN=$BROWSER_TOKEN"
+  fi
+  if [ -n "$TAALMODEL_NAAM" ]; then
+    echo "RECIPAI_TAALMODEL_URL=http://127.0.0.1:$TAALMODEL_POORT"
+    echo "RECIPAI_TAALMODEL_NAAM=$TAALMODEL_NAAM"
+    echo "RECIPAI_TAALMODEL_SLEUTEL=$TAALMODEL_SLEUTEL"
+  fi
 } > "$ENV_FILE"
+echo "RECIPAI_BROWSER_TOKEN=$BROWSER_TOKEN" > "$BROWSER_ENV"
+echo "LLAMA_API_KEY=$TAALMODEL_SLEUTEL" > "$TAALMODEL_ENV"
 umask 022
-chmod 600 "$ENV_FILE"
+chmod 600 "$ENV_FILE" "$BROWSER_ENV" "$TAALMODEL_ENV"
 
 # ------------------------------------------------------------------ update-script (ook gebruikt door de timer)
 
@@ -556,6 +685,7 @@ mkdir -p "$DIENST"
 if ! diff -rq "$BRON/server/recipai" "$DIENST/recipai" >/dev/null 2>&1; then
   rsync -a --delete --chmod=D755,F644 --exclude '__pycache__' "$BRON/server/recipai/" "$DIENST/recipai/"
   chown -R root:root "$DIENST"
+  if systemctl is-active --quiet recipai-browser 2>/dev/null; then systemctl restart recipai-browser; fi
   if systemctl is-active --quiet recipai-server 2>/dev/null; then
     systemctl restart recipai-server
     echo "Server herstart."
@@ -577,6 +707,36 @@ if [ -x "$VENV/bin/pip" ] && [ -f "$EISEN" ]; then
     fi
   fi
 fi
+EISEN_B="$BRON/server/requirements-browser.txt"
+if [ "${CFG_BROWSERHULP:-nee}" = "ja" ] && [ -x "$VENV/bin/pip" ] && [ -f "$EISEN_B" ]; then
+  eisen_h="$(sha256sum "$EISEN_B" | cut -d ' ' -f 1)"
+  if [ "$eisen_h" != "$(cat "$VENV/.eisen-browser" 2>/dev/null || true)" ]; then
+    if PIP_ROOT_USER_ACTION=ignore "$VENV/bin/pip" install -q --disable-pip-version-check --no-cache-dir --only-binary=:all: -r "$EISEN_B" \
+       && PLAYWRIGHT_BROWSERS_PATH=/opt/recipai/browsers "$VENV/bin/python3" -m playwright install --with-deps --only-shell chromium >/dev/null 2>&1; then
+      chmod -R a+rX /opt/recipai/browsers
+      echo "$eisen_h" > "$VENV/.eisen-browser"
+      if systemctl is-active --quiet recipai-browser 2>/dev/null; then systemctl restart recipai-browser; fi
+      echo "Browserhulp bijgewerkt."
+    else
+      echo "Let op: de browserhulp bijwerken lukte niet; de vorige versie blijft draaien." >&2
+    fi
+  fi
+fi
+# Het taalmodel: een nieuwe llama-server of een nieuw model als de vastgepinde lijst in de repo veranderd is.
+# (De eerste keer ophalen doet de installer; die schrijft ook .manifest.)
+TM_DIR="${CFG_TAALMODEL_DIR:-/opt/recipai/taalmodel}"
+if [ -n "${CFG_TAALMODEL_NAAM:-}" ] && [ -f "$DIENST/recipai/taalmodel.json" ] && [ -f "$TM_DIR/.manifest" ]; then
+  man_h="$(sha256sum "$DIENST/recipai/taalmodel.json" | cut -d ' ' -f 1)"
+  if [ "$man_h" != "$(cat "$TM_DIR/.manifest" 2>/dev/null || true)" ]; then
+    if (cd "$DIENST" && python3 -m recipai taalmodel --haal "$CFG_TAALMODEL_NAAM" --map "$TM_DIR"); then
+      echo "$man_h" > "$TM_DIR/.manifest"
+      if systemctl is-active --quiet recipai-taalmodel 2>/dev/null; then systemctl restart recipai-taalmodel; fi
+      echo "Taalmodel bijgewerkt."
+    else
+      echo "Let op: het taalmodel bijwerken lukte niet; de vorige versie blijft draaien." >&2
+    fi
+  fi
+fi
 echo "RecipAI bijgewerkt naar $(git -C "$BRON" rev-parse --short HEAD)."
 UPDATE_SCRIPT
 chmod 755 "$UPDATE_BIN"
@@ -593,6 +753,9 @@ cat > "$BEHEER_BIN" <<'BEHEER'
 #   sudo recipai vertaler                   welke taalmodellen de vertaler heeft
 #   sudo recipai vertaler haal alles        alle talen alvast ophalen (anders: zodra nodig)
 #   sudo recipai vertaal "Une phrase."      de vertaler proberen
+#   sudo recipai lees https://...           een receptpagina uitlezen zoals de app dat doet (ook via de browserhulp)
+#   sudo recipai taalmodel                  hoe het taalmodel van de beste vertaling ervoor staat
+#   sudo recipai vertaal --beste "..."      het taalmodel proberen
 set -euo pipefail
 # shellcheck disable=SC1091
 . /etc/recipai/config
@@ -601,7 +764,10 @@ PY="${CFG_VENV_DIR:-/opt/recipai/venv}/bin/python3"
 [ -x "$PY" ] || PY="/usr/bin/python3"
 run() {
   cd "$CFG_DIENST_DIR" && runuser -u recipai -- env RECIPAI_MODELLEN="$CFG_DATA_DIR/modellen" \
-    RECIPAI_VERTALER_KWALITEIT="${CFG_KWALITEIT:-hoog}" "$PY" -m recipai "$@"
+    RECIPAI_VERTALER_KWALITEIT="${CFG_KWALITEIT:-hoog}" \
+    RECIPAI_TAALMODEL_URL="$(sed -n 's/^RECIPAI_TAALMODEL_URL=//p' /etc/recipai/env | head -n 1)" \
+    RECIPAI_TAALMODEL_SLEUTEL="$(sed -n 's/^RECIPAI_TAALMODEL_SLEUTEL=//p' /etc/recipai/env | head -n 1)" \
+    "$PY" -m recipai "$@"
 }
 case "${1:-}" in
   gebruikers|users) run gebruikers --db "$DB" ;;
@@ -618,7 +784,21 @@ case "${1:-}" in
       run modellen
     fi ;;
   vertaal) shift; run vertaal "$@" ;;
-  *) sed -n '3,10p' "$0" ;;
+  lees)
+    shift
+    BURL="$(sed -n 's/^RECIPAI_BROWSER_URL=//p' /etc/recipai/env | head -n 1)"
+    BTOK="$(sed -n 's/^RECIPAI_BROWSER_TOKEN=//p' /etc/recipai/env | head -n 1)"
+    cd "$CFG_DIENST_DIR" && runuser -u recipai -- env RECIPAI_BROWSER_URL="$BURL" RECIPAI_BROWSER_TOKEN="$BTOK" "$PY" -m recipai lees "$@" ;;
+  taalmodel)
+    if systemctl is-active --quiet recipai-taalmodel 2>/dev/null; then
+      echo "Het taalmodel draait (${CFG_TAALMODEL_NAAM:-?}, poort ${CFG_TAALMODEL_POORT:-?})."
+    elif [ -n "${CFG_TAALMODEL_NAAM:-}" ]; then
+      echo "Het taalmodel draait niet. Kijk met: journalctl -u recipai-taalmodel"
+    else
+      echo "Het taalmodel staat uit. Aanzetten: draai de installer opnieuw met --vertaler-kwaliteit beste"
+    fi
+    cd "$CFG_DIENST_DIR" && python3 -m recipai taalmodel --map "${CFG_TAALMODEL_DIR:-/opt/recipai/taalmodel}" ;;
+  *) sed -n '3,13p' "$0" ;;
 esac
 BEHEER
 chmod 755 "$BEHEER_BIN"
@@ -635,28 +815,58 @@ if ! id -u "$DIENST_GEBRUIKER" >/dev/null 2>&1; then
 fi
 install -d -m 700 -o "$DIENST_GEBRUIKER" -g "$DIENST_GEBRUIKER" "$DATA_DIR" "$BACKUP_DIR"
 
-# De eigen vertaler: een eigen Python-omgeving met ctranslate2 en sentencepiece, plus de taalmodellen
-# (OPUS-MT van de Universiteit van Helsinki, omgezet en gecontroleerd in de release van RecipAI zelf).
+# Een eigen Python-omgeving voor de vertaler (ctranslate2, sentencepiece) en de browserhulp (Playwright + Chromium).
 PY_BIN="/usr/bin/python3"
+VENV_OK=0
 VERTALER_OK=0
-if [ "$VERTALEN" = "ja" ]; then
-  stap "Eigen vertaler"
-  EISEN="$BRON_DIR/server/requirements-vertaler.txt"
+BROWSER_OK=0
+pip_in_venv() {
+  PIP_ROOT_USER_ACTION=ignore "$VENV_DIR/bin/pip" install -q --disable-pip-version-check --no-cache-dir --only-binary=:all: "$@"
+}
+if [ "$VERTALEN" = "ja" ] || [ "$BROWSERHULP" = "ja" ]; then
   SYS_PY="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
   VENV_PY="$("$VENV_DIR/bin/python3" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || true)"
   if [ "$VENV_PY" != "$SYS_PY" ]; then
     rm -rf "$VENV_DIR"
     python3 -m venv "$VENV_DIR" || let_op "Een eigen Python-omgeving maken lukte niet."
   fi
-  if [ -x "$VENV_DIR/bin/pip" ] && PIP_ROOT_USER_ACTION=ignore "$VENV_DIR/bin/pip" install -q --disable-pip-version-check \
-       --no-cache-dir --only-binary=:all: -r "$EISEN" \
-     && "$VENV_DIR/bin/python3" -c 'import ctranslate2, sentencepiece' >/dev/null 2>&1; then
+  [ -x "$VENV_DIR/bin/pip" ] && VENV_OK=1
+fi
+
+# De eigen vertaler: ctranslate2 en sentencepiece, plus de taalmodellen
+# (OPUS-MT van de Universiteit van Helsinki, omgezet en gecontroleerd in de release van RecipAI zelf).
+if [ "$VERTALEN" = "ja" ] && [ "$VENV_OK" = 1 ]; then
+  stap "Eigen vertaler"
+  EISEN="$BRON_DIR/server/requirements-vertaler.txt"
+  if pip_in_venv -r "$EISEN" && "$VENV_DIR/bin/python3" -c 'import ctranslate2, sentencepiece' >/dev/null 2>&1; then
     sha256sum "$EISEN" | cut -d ' ' -f 1 > "$VENV_DIR/.eisen"
     VERTALER_OK=1
     PY_BIN="$VENV_DIR/bin/python3"
     ok "Vertaler geïnstalleerd in $VENV_DIR"
   else
     let_op "De onderdelen van de vertaler installeren lukte niet; RecipAI werkt gewoon, alleen zonder vertalen."
+  fi
+elif [ "$VERTALEN" = "ja" ]; then
+  let_op "Zonder eigen Python-omgeving geen vertaler; RecipAI werkt gewoon, alleen zonder vertalen."
+fi
+
+# De browserhulp: Playwright met de headless versie van Chromium, als eigen dienst onder een eigen gebruiker.
+if [ "$BROWSERHULP" = "ja" ] && [ "$VENV_OK" = 1 ]; then
+  stap "Browserhulp (headless Chromium)"
+  EISEN_B="$BRON_DIR/server/requirements-browser.txt"
+  if pip_in_venv -r "$EISEN_B" \
+     && PLAYWRIGHT_BROWSERS_PATH="$BROWSERS_DIR" "$VENV_DIR/bin/python3" -m playwright install --with-deps --only-shell chromium \
+        > /tmp/recipai-playwright.log 2>&1; then
+    sha256sum "$EISEN_B" | cut -d ' ' -f 1 > "$VENV_DIR/.eisen-browser"
+    chmod -R a+rX "$BROWSERS_DIR"
+    if ! id -u "$BROWSER_GEBRUIKER" >/dev/null 2>&1; then
+      useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$BROWSER_GEBRUIKER"
+    fi
+    BROWSER_OK=1
+    ok "Chromium staat klaar in $BROWSERS_DIR"
+  else
+    tail -n 15 /tmp/recipai-playwright.log 2>/dev/null | sed 's/^/  /'
+    let_op "De browserhulp installeren lukte niet; RecipAI werkt gewoon, alleen zonder hulp bij lastige sites."
   fi
 fi
 if [ "$VERTALER_OK" = 1 ]; then
@@ -670,6 +880,31 @@ if [ "$VERTALER_OK" = 1 ]; then
   else
     let_op "Niet alle taalmodellen zijn opgehaald; de server haalt ze later zelf op zodra ze nodig zijn."
   fi
+fi
+
+# Het taalmodel voor de beste vertaling: llama.cpp en een open model uit de release van RecipAI zelf (elk stuk met
+# SHA-256 gecontroleerd), als eigen dienst onder een eigen gebruiker, alleen bereikbaar op 127.0.0.1 en met een sleutel.
+TAALMODEL_OK=0
+if [ -n "$TAALMODEL_NAAM" ] && [ "$VERTALER_OK" = 1 ]; then
+  stap "Taalmodel voor de beste vertaling ($TAALMODEL_NAAM)"
+  install -d -m 755 "$TAALMODEL_DIR"
+  info "llama.cpp en het model ophalen (eenmalig; een onderbroken download gaat later verder)..."
+  if (cd "$DIENST_DIR" && python3 -m recipai taalmodel --haal "$TAALMODEL_NAAM" --map "$TAALMODEL_DIR") 2>&1 | sed 's/^/  /' \
+     && LD_LIBRARY_PATH="$TAALMODEL_DIR/llama" "$TAALMODEL_DIR/llama/llama-server" --version >/dev/null 2>&1; then
+    sha256sum "$DIENST_DIR/recipai/taalmodel.json" | cut -d ' ' -f 1 > "$TAALMODEL_DIR/.manifest"
+    if ! id -u "$TAALMODEL_GEBRUIKER" >/dev/null 2>&1; then
+      useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$TAALMODEL_GEBRUIKER"
+    fi
+    TAALMODEL_OK=1
+    ok "llama.cpp en $TAALMODEL_NAAM staan klaar in $TAALMODEL_DIR"
+  else
+    let_op "Het taalmodel installeren lukte niet; RecipAI vertaalt gewoon met de snelle vertaler."
+  fi
+fi
+if [ "$TAALMODEL_OK" = 0 ]; then
+  sed -i '/^RECIPAI_TAALMODEL_/d' "$ENV_FILE"
+  sed -i "s/^CFG_TAALMODEL_NAAM=.*/CFG_TAALMODEL_NAAM=''/" "$CONFIG"
+  if [ "$TAALMODEL" = "uit" ]; then rm -rf "$TAALMODEL_DIR"; else rmdir "$TAALMODEL_DIR" 2>/dev/null || true; fi
 fi
 cat > "/etc/systemd/system/$NAAM-server.service" <<UNIT
 [Unit]
@@ -702,6 +937,84 @@ ReadWritePaths=$DATA_DIR
 [Install]
 WantedBy=multi-user.target
 UNIT
+if [ "$BROWSER_OK" = 1 ]; then
+  cat > "/etc/systemd/system/$NAAM-browser.service" <<UNIT
+[Unit]
+Description=RecipAI: browserhulp (headless Chromium voor sites die een gewone aanvraag weigeren)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=$BROWSER_GEBRUIKER
+Group=$BROWSER_GEBRUIKER
+WorkingDirectory=$DIENST_DIR
+EnvironmentFile=$BROWSER_ENV
+Environment=PLAYWRIGHT_BROWSERS_PATH=$BROWSERS_DIR
+Environment=HOME=/tmp
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONUNBUFFERED=1
+ExecStart=$VENV_DIR/bin/python3 -m recipai browserhulp --poort $BROWSER_POORT
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+MemoryMax=1500M
+TasksMax=512
+Nice=5
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+else
+  systemctl disable --now "$NAAM-browser.service" >/dev/null 2>&1 || true
+  rm -f "/etc/systemd/system/$NAAM-browser.service"
+fi
+if [ "$TAALMODEL_OK" = 1 ]; then
+  MODEL_MB=$(( $(stat -c %s "$TAALMODEL_DIR/$TAALMODEL_NAAM.gguf") / 1000000 ))
+  DRAADJES="$KERNEN"
+  if [ "$KERNEN" -ge 4 ]; then DRAADJES=$((KERNEN - 1)); fi  # één kern vrij voor de andere apps
+  cat > "/etc/systemd/system/$NAAM-taalmodel.service" <<UNIT
+[Unit]
+Description=RecipAI: taalmodel voor de beste vertaling (llama.cpp, alleen intern)
+After=network.target
+
+[Service]
+User=$TAALMODEL_GEBRUIKER
+Group=$TAALMODEL_GEBRUIKER
+EnvironmentFile=$TAALMODEL_ENV
+Environment=LD_LIBRARY_PATH=$TAALMODEL_DIR/llama
+ExecStart=$TAALMODEL_DIR/llama/llama-server --model $TAALMODEL_DIR/$TAALMODEL_NAAM.gguf --host 127.0.0.1 --port $TAALMODEL_POORT --ctx-size 8192 --parallel 1 --threads $DRAADJES --jinja --no-webui --no-slots
+Restart=on-failure
+RestartSec=5
+Nice=10
+CPUWeight=20
+IOWeight=20
+MemoryMax=$((MODEL_MB + 3000))M
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+else
+  systemctl disable --now "$NAAM-taalmodel.service" >/dev/null 2>&1 || true
+  rm -f "/etc/systemd/system/$NAAM-taalmodel.service"
+fi
 cat > "/etc/systemd/system/$NAAM-backup.service" <<UNIT
 [Unit]
 Description=Back-up van de RecipAI-database
@@ -733,6 +1046,14 @@ Persistent=true
 WantedBy=timers.target
 UNIT
 systemctl daemon-reload
+if [ "$BROWSER_OK" = 1 ]; then
+  systemctl enable "$NAAM-browser.service" >/dev/null 2>&1
+  systemctl restart "$NAAM-browser.service"
+fi
+if [ "$TAALMODEL_OK" = 1 ]; then
+  systemctl enable "$NAAM-taalmodel.service" >/dev/null 2>&1
+  systemctl restart "$NAAM-taalmodel.service"
+fi
 systemctl enable "$NAAM-server.service" >/dev/null 2>&1
 systemctl restart "$NAAM-server.service"
 systemctl enable --now "$NAAM-backup.timer" >/dev/null 2>&1
@@ -746,6 +1067,26 @@ if [ "$DIENST_OK" = 1 ]; then
   ok "Server draait (poort $API_POORT, alleen intern bereikbaar)"
   if printf '%s' "$STATUS" | grep -q '"ai": true'; then ok "AI-hulp staat aan"; fi
   if printf '%s' "$STATUS" | grep -q '"translate": true'; then ok "Vertalen staat aan (eigen vertaler, kwaliteit $KWALITEIT)"; fi
+  if [ "$BROWSER_OK" = 1 ]; then
+    if curl -fsS --max-time 5 "http://127.0.0.1:$BROWSER_POORT/status" >/dev/null 2>&1; then
+      ok "Browserhulp draait (poort $BROWSER_POORT, alleen intern)"
+    else
+      let_op "De browserhulp reageert niet. Kijk met: journalctl -u $NAAM-browser"
+    fi
+  fi
+  if [ "$TAALMODEL_OK" = 1 ]; then
+    info "Taalmodel laden..."
+    TM_KLAAR=0
+    for _ in $(seq 1 90); do
+      if curl -fsS --max-time 2 "http://127.0.0.1:$TAALMODEL_POORT/health" 2>/dev/null | grep -q '"ok"'; then TM_KLAAR=1; break; fi
+      sleep 2
+    done
+    if [ "$TM_KLAAR" = 1 ]; then
+      ok "Taalmodel draait ($TAALMODEL_NAAM, poort $TAALMODEL_POORT, alleen intern): vertalingen worden verfijnd"
+    else
+      let_op "Het taalmodel reageert (nog) niet. Kijk met: journalctl -u $NAAM-taalmodel"
+    fi
+  fi
   ok "Elke nacht een back-up in $BACKUP_DIR (14 dagen bewaard)"
 else
   let_op "De server reageert niet. Kijk met: journalctl -u $NAAM-server"
@@ -855,14 +1196,6 @@ schrijf_site() {  # schrijf_site <cert> <key>   (leeg = alleen HTTP)
     echo "    add_header Content-Security-Policy \"default-src 'self'; img-src 'self' data: https: http:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'\" always;"
     echo "    # Altijd even navragen of er een nieuwe versie is (goedkoop dankzij ETag)."
     echo "    add_header Cache-Control \"no-cache\" always;"
-    echo
-    echo "    # Een receptpagina die je eigen browser doorstuurt (bladwijzer \"→ RecipAI\"): mag groter zijn"
-    echo "    location ~ ^/api/(ontvang|import-html)\$ {"
-    echo "        limit_req zone=${zone}_api burst=10 nodelay;"
-    echo "        client_max_body_size 9m;"
-    proxy_regels
-    echo "        proxy_read_timeout 120s;"
-    echo "    }"
     echo
     echo "    location /api/ {"
     echo "        limit_req zone=${zone}_api burst=40 nodelay;"
@@ -1049,6 +1382,12 @@ echo "  Accounts bekijken:     sudo $NAAM gebruikers"
 echo "  Wachtwoord vergeten:   sudo $NAAM wachtwoord iemand@voorbeeld.nl"
 if [ "$VERTALER_OK" = 1 ]; then
   echo "  Vertaler:              sudo $NAAM vertaler   (taalmodellen in $DATA_DIR/modellen)"
+fi
+if [ "$BROWSER_OK" = 1 ]; then
+  echo "  Lastige site testen:   sudo $NAAM lees https://...   (gaat zo nodig via de browserhulp)"
+fi
+if [ "$TAALMODEL_OK" = 1 ]; then
+  echo "  Taalmodel:             sudo $NAAM taalmodel   (proberen: sudo $NAAM vertaal --beste \"Pat the chicken dry.\")"
 fi
 echo "  Nu meteen bijwerken:   sudo $NAAM-update"
 echo "  Instellingen wijzigen: draai de installer opnieuw (of pas $CONFIG aan)."

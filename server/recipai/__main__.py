@@ -7,6 +7,9 @@
   python3 -m recipai verwijder-gebruiker --db pad.db --email iemand@voorbeeld.nl
   python3 -m recipai modellen [--haal kern|alles|NAAM ...]   vertaalmodellen tonen of ophalen
   python3 -m recipai vertaal [--van fr] [--naar nl] "tekst"   de eigen vertaler proberen
+  python3 -m recipai browserhulp --poort 8821                  headless Chromium voor lastige sites (eigen dienst)
+  python3 -m recipai lees https://...                          een receptpagina uitlezen zoals de app dat doet
+  python3 -m recipai taalmodel [--kies] [--haal NAAM --map DIR] het taalmodel van de beste vertaler kiezen of ophalen
 """
 
 import argparse
@@ -55,8 +58,29 @@ def main(argv=None):
     t.add_argument("--van", default="", help="taal van de tekst (leeg = raden)")
     t.add_argument("--naar", default="nl")
     t.add_argument("--soort", default="stap", choices=["stap", "ingr", "titel", "kop", "tekst"])
+    t.add_argument("--beste", action="store_true", help="met het taalmodel (de beste laag) in plaats van de snelle vertaler")
+
+    bh = sub.add_parser("browserhulp", help="headless Chromium voor sites die een gewone aanvraag weigeren")
+    bh.add_argument("--poort", type=int, default=8821)
+
+    le = sub.add_parser("lees", help="een receptpagina uitlezen zoals de app (zo nodig via de browserhulp)")
+    le.add_argument("url")
+
+    tm = sub.add_parser("taalmodel", help="het taalmodel van de beste vertaler kiezen of ophalen (llama.cpp)")
+    tm.add_argument("--kies", action="store_true", help="welk model past op deze machine (of 'geen')")
+    tm.add_argument("--geheugen", type=int, help="geheugen in MB (standaard: van deze machine)")
+    tm.add_argument("--map", default="/opt/recipai/taalmodel", help="map voor llama-server en het model")
+    tm.add_argument("--haal", metavar="NAAM", help="llama-server en dit model ophalen en controleren")
 
     a = p.parse_args(argv)
+
+    if a.cmd == "lees":
+        return _lees(a)
+    if a.cmd == "taalmodel":
+        return _taalmodel(a)
+    if a.cmd == "browserhulp":
+        from .browserhulp import serveer
+        return serveer(a.poort)
 
     if a.cmd in ("modellen", "models"):
         return _modellen(a)
@@ -103,6 +127,43 @@ def main(argv=None):
     return 1
 
 
+def _taalmodel(a):
+    from . import taalmodel as TM
+    man = TM.manifest()
+    if a.kies:
+        geheugen = a.geheugen
+        if geheugen is None:
+            try:
+                with open("/proc/meminfo", encoding="ascii") as f:
+                    geheugen = next(int(x.split()[1]) // 1024 for x in f if x.startswith("MemTotal:"))
+            except (OSError, StopIteration, ValueError):
+                geheugen = 0
+        os.makedirs(a.map, exist_ok=True)
+        import shutil
+        schijf = shutil.disk_usage(a.map).free // 1_000_000
+        for m in man.get("modellen", []):  # wat er al staat, telt mee als vrije ruimte
+            pad = TM.model_pad(a.map, m["naam"])
+            if os.path.exists(pad):
+                schijf += os.path.getsize(pad) // 1_000_000
+        print(TM.kies(geheugen, os.cpu_count() or 1, schijf, man) or "geen")
+        return 0
+    if a.haal:
+        try:
+            TM.haal_server(a.map, man)
+            pad = TM.haal_model(a.haal, a.map, man)
+        except TM.TaalmodelFout as e:
+            print(f"Mislukt: {e}", file=sys.stderr)
+            return 1
+        print(f"Klaar: {pad}")
+        return 0
+    print(f"llama.cpp {man.get('llama_cpp', '')} ({', '.join(man.get('server', {}))}), release {man.get('release', '')}")
+    for m in man.get("modellen", []):
+        staat = "aanwezig" if TM.model_klaar(a.map, m) else "niet opgehaald"
+        print(f"  {m['naam']:<16} {m['grootte'] / 1e9:4.1f} GB  vanaf {m['min_geheugen_mb'] / 1000:.0f} GB geheugen"
+              f" en {m.get('min_kernen', 1)} kernen  ({staat})  {m.get('licentie', '')}")
+    return 0
+
+
 def _modellen(a):
     from . import vertaler as V
     if a.haal:
@@ -140,13 +201,61 @@ def _modellen(a):
     return 0
 
 
+def _lees(a):
+    from . import browserhulp
+    from .extract import extract_recipe
+    from .fetch import FetchError, fetch_html, normalise_url
+    try:
+        url = normalise_url(a.url)
+    except FetchError as e:
+        print(f"Ongeldig adres: {e.code}", file=sys.stderr)
+        return 2
+    r, hoe = None, "gewone aanvraag"
+    t0 = time.time()
+    try:
+        final, html = fetch_html(url)
+        r = extract_recipe(html, final)[0]
+        if r is None:
+            print("Gewone aanvraag: pagina opgehaald, maar geen recept gevonden")
+    except FetchError as e:
+        print(f"Gewone aanvraag: {e.code} {getattr(e, 'detail', '') or ''}".rstrip())
+    if r is None and browserhulp.beschikbaar():
+        print("Nu met de browserhulp (headless Chromium)...")
+        try:
+            final, html = browserhulp.open_pagina(url)
+            r, hoe = extract_recipe(html, final)[0], "browserhulp"
+        except FetchError as e:
+            print(f"Browserhulp: {e.code}")
+    if r is None:
+        print("Geen recept gevonden.")
+        return 1
+    n_i = sum(len(g["items"]) for g in r["ingredient_groups"])
+    n_s = sum(len(g["steps"]) for g in r["instruction_groups"])
+    print(f"Gelukt via {hoe} in {time.time() - t0:.1f} s: {r['title']!r}, {n_i} ingrediënten, {n_s} stappen ({r.get('method')})")
+    return 0
+
+
 def _vertaal(a):
     from . import translate as T
     from . import vertaler as V
     tekst = " ".join(a.tekst)
     bron = a.van or T.detect_lang({"title": "", "ingredient_groups": [], "instruction_groups": [{"steps": [tekst]}]}) or "mul"
     t0 = time.time()
-    uit = V.VERTALER.vertaal([(a.soort, tekst)], bron, a.naar)[0]
+    if a.beste:
+        from . import taalmodel as TM
+        if not TM.beschikbaar():
+            print("Het taalmodel staat niet aan (RECIPAI_TAALMODEL_URL ontbreekt).", file=sys.stderr)
+            return 1
+        try:
+            uit = TM.vertaal([(a.soort, tekst)], bron, a.naar)[0]
+        except TM.TaalmodelFout as e:
+            print(f"Mislukt: {e}", file=sys.stderr)
+            return 1
+        if uit is None:
+            print("(het taalmodel gaf geen bruikbare vertaling; de app gebruikt dan de snelle vertaler)", file=sys.stderr)
+            uit = V.VERTALER.vertaal([(a.soort, tekst)], bron, a.naar)[0]
+    else:
+        uit = V.VERTALER.vertaal([(a.soort, tekst)], bron, a.naar)[0]
     print(uit)
     print(f"({bron} -> {a.naar}, {time.time() - t0:.1f} s)", file=sys.stderr)
     return 0

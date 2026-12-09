@@ -10,6 +10,7 @@ import json
 import os
 import re
 
+from . import taalmodel
 from .vertaler import VERTALER, VertaalFout
 
 # ----------------------------------------------------------------------------- taal herkennen
@@ -129,11 +130,38 @@ def translate_items(items, target, source=None):
     return res
 
 
-def translate_recipe(recipe, target, db=None):
-    """Vertaal een recept. Geeft een nieuw recept terug met translated_from en lang."""
+def beste_beschikbaar():
+    """Staat de beste laag (het lokale taalmodel) aan?"""
+    return provider() is not None and taalmodel.beschikbaar()
+
+
+def _laag(kwaliteit):
+    if kwaliteit == "beste":
+        return f"beste:{taalmodel.naam()}"
+    return os.environ.get("RECIPAI_VERTALER_KWALITEIT", "hoog")
+
+
+def _sleutel(recipe, target, kwaliteit):
+    return hashlib.sha256(f"{VERSIE}|{provider()}|{_laag(kwaliteit)}|{target}|".encode()
+                          + json.dumps(recipe, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def bewaarde_vertaling(recipe, target, db, kwaliteit=None):
+    """Een eerder gemaakte vertaling uit de cache (of None)."""
+    if db is None:
+        return None
+    return db.translation_get(_sleutel(recipe, target, kwaliteit))
+
+
+def translate_recipe(recipe, target, db=None, kwaliteit=None):
+    """Vertaal een recept. Geeft een nieuw recept terug met translated_from en lang.
+    kwaliteit="beste": eerst de snelle vertaler, daarna het lokale taalmodel over het hele recept met context;
+    regels waar het taalmodel niet door de controle komt, houden de snelle vertaling."""
+    beste = kwaliteit == "beste"
+    if beste and not beste_beschikbaar():
+        raise TranslateError("translate_disabled")
     source = recipe.get("lang") or detect_lang(recipe)
-    key = hashlib.sha256(f"{VERSIE}|{provider()}|{os.environ.get('RECIPAI_VERTALER_KWALITEIT', 'hoog')}|{target}|".encode()
-                         + json.dumps(recipe, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    key = _sleutel(recipe, target, kwaliteit)
     if db is not None:
         cached = db.translation_get(key)
         if cached:
@@ -161,6 +189,14 @@ def translate_recipe(recipe, target, db=None):
 
     uniq = list(dict.fromkeys(items))
     done = dict(zip(uniq, translate_items(uniq, target, source or None)))
+    if beste and uniq:
+        try:
+            verfijnd = taalmodel.vertaal(uniq, source or "", target)
+        except taalmodel.TaalmodelFout as e:
+            raise TranslateError(f"translate_failed: {e}") from e
+        for item, v in zip(uniq, verfijnd):
+            if v:
+                done[item] = v
 
     def tr(soort, s):
         return done.get((soort, s), s) if s else s

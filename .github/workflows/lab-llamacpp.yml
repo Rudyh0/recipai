@@ -57,9 +57,14 @@ jobs:
           open("/tmp/model/pad.txt", "w").write(eerste)
           print("model:", eerste, os.path.getsize(eerste) / 1e9, "GB")
           PY
+      - name: Snelle laag (OPUS-MT uit de eigen release)
+        run: |
+          pip install --quiet --only-binary ':all:' -r server/requirements-vertaler.txt
+          cd server && RECIPAI_MODELLEN=/tmp/modellen python3 -m recipai modellen --haal kern | tail -n 3
       - name: Proef
         env:
           MODEL: ${{ matrix.model }}
+          RECIPAI_MODELLEN: /tmp/modellen
         run: |
           SERVER="$(find /tmp/lc -name llama-server -type f | head -1)"
           export LD_LIBRARY_PATH="$(dirname "$SERVER")"

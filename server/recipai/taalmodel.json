@@ -1,0 +1,78 @@
+{
+ "release": "https://github.com/Rudyh0/recipai/releases/download/taalmodel-v1",
+ "llama_cpp": "b13101",
+ "server": {
+  "x64": {
+   "bestand": "llama-server-linux-x64.tar.gz",
+   "sha256": "a6e278fdda52876986086a5dc37ee1b2eeb0ce93e9b20864eac8c70e16931584",
+   "grootte": 18768743
+  },
+  "arm64": {
+   "bestand": "llama-server-linux-arm64.tar.gz",
+   "sha256": "70f8dad68bb644741a6a9374db1481a1e0cd2d7be217e87f62e47ab90c42d90f",
+   "grootte": 4347274
+  }
+ },
+ "licenties": {
+  "llama.cpp": "MIT",
+  "Gemma": "Gemma Terms of Use (ai.google.dev/gemma/terms); zie GEMMA-TERMS.txt in de release"
+ },
+ "modellen": [
+  {
+   "naam": "gemma-3-12b",
+   "bron": "bartowski/google_gemma-3-12b-it-GGUF/google_gemma-3-12b-it-Q4_K_M.gguf",
+   "licentie": "Gemma",
+   "grootte": 7300575264,
+   "sha256": "fc57f67efa46d711c346e587cbef7d049e95f3df8db2eb2271153343ef0acc7b",
+   "delen": [
+    {
+     "bestand": "gemma-3-12b.gguf.deel00",
+     "sha256": "e9568e927991dfae260645743a71ab95c3bbe6897327a60b7da20ac7656863ad",
+     "grootte": 1992294400
+    },
+    {
+     "bestand": "gemma-3-12b.gguf.deel01",
+     "sha256": "e215b13c9aeca04c0db8ab68cf08266da4c2518348f3b3591924ac6c62a11565",
+     "grootte": 1992294400
+    },
+    {
+     "bestand": "gemma-3-12b.gguf.deel02",
+     "sha256": "c3371a964203fc8eb59abf6716513c3b2143fd0adb9d79ea9e833fbeb3bffe55",
+     "grootte": 1992294400
+    },
+    {
+     "bestand": "gemma-3-12b.gguf.deel03",
+     "sha256": "77744ca7fa770485ac773bdbcb3ddefd3e70e0e3ae3bfb8345233e2552e67421",
+     "grootte": 1323692064
+    }
+   ],
+   "min_geheugen_mb": 15000,
+   "min_kernen": 4,
+   "auto": true,
+   "beschrijving": "Gemma 3 12B (Q4_K_M): de beste kwaliteit; ±8,5 GB geheugen tijdens het vertalen"
+  },
+  {
+   "naam": "gemma-3-4b",
+   "bron": "bartowski/google_gemma-3-4b-it-GGUF/google_gemma-3-4b-it-Q4_K_M.gguf",
+   "licentie": "Gemma",
+   "grootte": 2489758112,
+   "sha256": "4996030242583a40aa151ff93f49ed787ac8c25e4120c3ae4588b2e2a7d1ae94",
+   "delen": [
+    {
+     "bestand": "gemma-3-4b.gguf.deel00",
+     "sha256": "8aa16801dbdf6d09f5243beb5ceb9784477884dd61043d415e1a5ea58dae98c8",
+     "grootte": 1992294400
+    },
+    {
+     "bestand": "gemma-3-4b.gguf.deel01",
+     "sha256": "2ea96b10260ede0c2366df17387f014002c2e0af8cda248926f92570a7c77115",
+     "grootte": 497463712
+    }
+   ],
+   "min_geheugen_mb": 7000,
+   "min_kernen": 2,
+   "auto": false,
+   "beschrijving": "Gemma 3 4B (Q4_K_M): alleen om te testen (snel installeren); verzint soms iets, niet aanbevolen"
+  }
+ ]
+}
