@@ -856,6 +856,14 @@ schrijf_site() {  # schrijf_site <cert> <key>   (leeg = alleen HTTP)
     echo "    # Altijd even navragen of er een nieuwe versie is (goedkoop dankzij ETag)."
     echo "    add_header Cache-Control \"no-cache\" always;"
     echo
+    echo "    # Een receptpagina die je eigen browser doorstuurt (bladwijzer \"→ RecipAI\"): mag groter zijn"
+    echo "    location ~ ^/api/(ontvang|import-html)\$ {"
+    echo "        limit_req zone=${zone}_api burst=10 nodelay;"
+    echo "        client_max_body_size 9m;"
+    proxy_regels
+    echo "        proxy_read_timeout 120s;"
+    echo "    }"
+    echo
     echo "    location /api/ {"
     echo "        limit_req zone=${zone}_api burst=40 nodelay;"
     proxy_regels

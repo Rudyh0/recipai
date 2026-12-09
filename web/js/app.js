@@ -165,6 +165,13 @@ function route() {
   const q = new URLSearchParams(location.search);
   let m;
   if ((path === '/import' || path === '/') && (q.get('url') || q.get('text'))) return doImport(q.get('url') || q.get('text'));
+  if (path === '/import' && q.get('pagina')) return doImportPagina(q.get('pagina'));
+  if (path === '/import' && q.get('fout')) {
+    const code = q.get('fout');
+    history.replaceState(null, '', '/');
+    return viewError(new ApiError(code, 422, {}), null);
+  }
+  if (path === '/ontvang') return viewOntvang();
   if ((m = path.match(/^\/recipe\/([A-Za-z0-9]+)$/))) return openSaved(m[1]);
   if (path === '/create') return viewEditor(null);
   if ((m = path.match(/^\/edit\/([A-Za-z0-9]+)$/))) return viewEditor(m[1]);
@@ -224,7 +231,40 @@ function userBubble(text) {
   return h('div', { class: 'bubble-row' }, h('div', { class: 'bubble' }, text));
 }
 
-async function doImport(url, fresh = false) {
+function doImport(url, fresh = false) {
+  return runImport(url, () => api('POST', 'import', { url, lang: getLang(), fresh }), url);
+}
+
+// Een pagina die je browser zelf doorstuurde (bladwijzer "→ RecipAI"), voor sites die RecipAI niet binnenlaten.
+function doImportPagina(code) {
+  history.replaceState(null, '', '/');  // de code werkt maar één keer
+  return runImport(t('import.fromBrowser'), () => api('POST', 'import-pagina', { pagina: code }), null);
+}
+
+// Reserveroute als de receptsite geen formulieren naar buiten toestaat: de bladwijzer opent dit venster
+// en stuurt de pagina met een bericht.
+function viewOntvang() {
+  history.replaceState(null, '', '/');
+  let klaar = false;
+  const ontvang = (e) => {
+    const d = e.data;
+    if (klaar || !d || d.type !== 'recipai-pagina' || typeof d.html !== 'string') return;
+    klaar = true;
+    window.removeEventListener('message', ontvang);
+    try { e.source?.postMessage('recipai-ok', e.origin); } catch { /* venster al dicht */ }
+    const url = typeof d.url === 'string' ? d.url : '';
+    runImport(url || t('import.fromBrowser'), () => api('POST', 'import-html', { url, html: d.html }), null);
+  };
+  window.addEventListener('message', ontvang);
+  setTimeout(() => {
+    if (klaar) return;
+    window.removeEventListener('message', ontvang);
+    viewError(new ApiError('page_expired', 410, {}), null);
+  }, 20000);
+  viewHome();
+}
+
+async function runImport(label, call, url) {
   const seq = ++importSeq;
   state.view = 'loading';
   state.current = null;
@@ -239,16 +279,16 @@ async function doImport(url, fresh = false) {
     h('div', { class: 'assistant-mark', html: LOGO }),
     h('div', null, h('div', { class: 'shimmer' }, t('loading.title')), h('ul', { class: 'think-steps' }, steps)));
   $('#content').className = 'content';
-  $('#content').replaceChildren(h('div', { class: 'thread' }, userBubble(url), loader));
+  $('#content').replaceChildren(h('div', { class: 'thread' }, userBubble(label), loader));
   setTop(guestTopButtons());
   const timers = [
     setTimeout(() => { steps[0].classList.replace('active', 'done'); steps[1].classList.add('active'); }, 900),
     setTimeout(() => { steps[1].classList.replace('active', 'done'); steps[2].classList.add('active'); }, 2600),
   ];
   try {
-    const res = await api('POST', 'import', { url, lang: getLang(), fresh });
+    const res = await call();
     if (seq !== importSeq) return;
-    showRecipe({ recipe: res.recipe, id: null, url });
+    showRecipe({ recipe: res.recipe, id: null, url: url || res.recipe.source_url || null });
   } catch (e) {
     if (seq !== importSeq) return;
     viewError(e, url);
@@ -264,6 +304,9 @@ function viewError(e, url) {
   const buttons = h('div', { class: 'error-actions' });
   if (url && !['invalid_url', 'blocked_host'].includes(code)) {
     buttons.append(h('button', { class: 'btn btn-outline', onclick: () => doImport(url, true) }, t('error.retry')));
+  }
+  if (code === 'blocked_by_site' || code === 'page_expired') {
+    buttons.append(h('button', { class: 'btn btn-outline', onclick: openSettings }, t('error.bookmarklet')));
   }
   buttons.append(h('button', { class: 'btn btn-light', onclick: openPaste }, h('span', { html: icon('paste') }), t('error.paste')));
   $('#content').className = 'content';
@@ -1060,6 +1103,24 @@ function seg(options, value, onChange) {
   return el;
 }
 
+// De bladwijzer stuurt de pagina zoals je eigen browser hem al heeft geladen naar RecipAI (formulier in een nieuw
+// tabblad). Staat de receptsite geen formulieren naar buiten toe, dan opent hij RecipAI en stuurt hij een bericht.
+function bookmarkletCode(origin) {
+  const o = JSON.stringify(origin);
+  // Alleen wat nodig is: zonder opmaak, plaatjes-als-code en scripts (behalve receptgegevens), dus klein genoeg.
+  return 'javascript:(()=>{const o=' + o + ',c=document.documentElement.cloneNode(true);'
+    + 'c.querySelectorAll("style,svg,iframe,video,canvas").forEach(e=>e.remove());'
+    + 'c.querySelectorAll("script").forEach(s=>{if(!/json/i.test(s.type)&&!/ngredient|__next_f/.test(s.textContent))s.remove()});'
+    + 'const d={type:"recipai-pagina",url:location.href,html:c.outerHTML};'
+    + 'let k=0;const p=()=>{if(k++)return;const w=window.open(o+"/ontvang","_blank");if(!w)return;'
+    + 'const t=setInterval(()=>{try{w.postMessage(d,o)}catch(e){}},400);'
+    + 'addEventListener("message",e=>{if(e.origin===o&&e.data==="recipai-ok")clearInterval(t)});setTimeout(()=>clearInterval(t),20000)};'
+    + 'document.addEventListener("securitypolicyviolation",e=>{if(/form-action/.test(e.violatedDirective))p()});'
+    + 'const f=document.createElement("form");f.method="post";f.action=o+"/api/ontvang";f.target="_blank";f.acceptCharset="UTF-8";'
+    + 'f.style.display="none";for(const n of["url","html"]){const a=document.createElement("textarea");a.name=n;a.value=d[n];f.append(a)}'
+    + 'document.body.append(f);f.submit();f.remove()})()';
+}
+
 function openSettings() {
   const u = state.user;
   const persist = (f) => { if (state.user) api('PATCH', 'me', f).then((res) => { state.user = res.user; }).catch(() => {}); };
@@ -1074,7 +1135,7 @@ function openSettings() {
     h('div', { class: 'set-row' }, h('span', null, t('settings.theme')),
       seg([['system', t('settings.theme.system')], ['dark', t('settings.theme.dark')], ['light', t('settings.theme.light')]], getTheme(), (v) => { setTheme(v); persist({ theme: v }); })),
   ];
-  const bm = `javascript:location.href=${JSON.stringify(location.origin + '/import?url=')}+encodeURIComponent(location.href)`;
+  const bm = bookmarkletCode(location.origin);
   rows.push(h('div', { class: 'set-block' }, h('p', { class: 'set-label' }, t('settings.bookmarklet')), h('p', { class: 'muted small' }, t('settings.bookmarkletText')),
     h('a', { class: 'btn btn-outline bookmarklet', href: bm, onclick: (e) => e.preventDefault(), draggable: 'true' }, t('settings.bookmarkletBtn'))));
 
