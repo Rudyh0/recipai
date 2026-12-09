@@ -2,7 +2,7 @@
 
 Plak de link van een recept en krijg alleen het recept. Geen lange inleiding, geen reclame, en in de maten die jij gebruikt.
 
-- **Werkt met vrijwel elke receptensite**, in elke taal. RecipAI leest de receptgegevens die sites zelf meesturen (JSON-LD en microdata), de JSON van moderne app-sites, en anders de pagina zelf (kopjes als "Ingrediënten", "Zutaten", "Hozzávalók", "材料", ...). Sites die een gewone aanvraag weigeren of het recept pas met JavaScript tonen, opent de server zelf in een eigen headless browser (de *browserhulp*), zonder dat jij iets hoeft te doen.
+- **Werkt met vrijwel elke receptensite**, in elke taal. RecipAI leest de receptgegevens die sites zelf meesturen (JSON-LD en microdata), de JSON van moderne app-sites, en anders de pagina zelf (kopjes als "Ingrediënten", "Zutaten", "Hozzávalók", "材料", ...). Sites die een gewone aanvraag weigeren of het recept pas met JavaScript tonen, opent de server zelf in een eigen headless browser (de *browserhulp*), zonder dat jij iets hoeft te doen. Laat een site ook die niet binnen, dan zoekt RecipAI een bewaarde kopie in het Internet Archive. En lukt dat ook niet, dan stuur je de pagina door vanuit je eigen browser: met *Delen → Naar RecipAI* op de iPhone of de bladwijzer *→ RecipAI* op de computer. Zie [Als een site RecipAI niet binnenlaat](#als-een-site-recipai-niet-binnenlaat).
 - **Maten omrekenen** met één schakelaar: metrisch (g, ml, °C, cm) of Amerikaans (cups, oz, °F, inch). Cups bloem worden grammen, niet milliliters: RecipAI kent het gewicht per cup van de gangbare ingrediënten. Temperaturen en vormmaten in de bereiding worden ook omgerekend.
 - **Porties aanpassen**, ingrediënten en stappen afvinken, en het scherm aan laten tijdens het koken.
 - **Opslaan in je eigen account**, met mapjes in de zijbalk. Recepten sleep je naar een map.
@@ -70,13 +70,27 @@ sudo recipai vertaler haal alles           # alle talen alvast ophalen (anders g
 sudo recipai vertaal "Faites fondre le beurre."   # de vertaler proberen
 sudo recipai vertaal --beste "Pat the chicken dry."  # het taalmodel proberen
 sudo recipai taalmodel                     # hoe het taalmodel ervoor staat
-sudo recipai lees https://...              # een receptpagina uitlezen zoals de app (zo nodig via de browserhulp)
+sudo recipai lees https://...              # een receptpagina uitlezen zoals de app (zo nodig via browserhulp en archief)
+sudo recipai lees --archief https://...    # meteen de kopie uit het Internet Archive proberen
 sudo recipai-update                        # nu meteen bijwerken
 ```
 
 Instellingen staan in `/etc/recipai/config` (algemeen) en `/etc/recipai/env` (AI-sleutel, alleen leesbaar voor root). Pas ze aan en draai de installer opnieuw.
 
 Verwijderen: `curl -fsSL https://raw.githubusercontent.com/Rudyh0/recipai/main/install.sh | sudo bash -s -- --verwijder`
+
+## Als een site RecipAI niet binnenlaat
+
+Bij een link probeert RecipAI het in deze volgorde:
+
+1. **Gewoon ophalen**, zoals bij vrijwel alle receptensites.
+2. **De browserhulp**: de server opent de pagina in een eigen headless Chromium. Dat helpt bij sites die een gewone aanvraag weigeren of het recept pas met JavaScript op de pagina zetten. De browserhulp doet zich niet anders voor dan hij is en lost geen captcha's op.
+3. **Het Internet Archive**: een bewaarde kopie van de pagina op web.archive.org. RecipAI bezoekt de site dan zelf niet; alleen het adres van de pagina gaat naar archive.org. Het recept krijgt de melding "Uit het Internet Archive (versie van …)". Uitzetten kan met `RECIPAI_ARCHIEF=uit` in `/etc/recipai/env`.
+4. **Je eigen browser**: lukt het allemaal niet, dan wijst de app je de weg. Je eigen browser stuurt de pagina door zoals jij hem ziet; dat werkt bij elke site.
+   - **iPhone en iPad:** een opdracht "Naar RecipAI" in het deelmenu van Safari (eenmalig instellen in de app Opdrachten; de stappen staan in de app bij Instellingen → Recepten doorsturen). Daarna: Delen → Naar RecipAI.
+   - **Computer:** sleep de bladwijzer *→ RecipAI* (ook in Instellingen) naar je bladwijzerbalk en klik erop op de receptpagina.
+
+Een doorgestuurde pagina wordt hooguit 10 minuten in het geheugen bewaard onder een code die één keer werkt.
 
 ## Hoe het werkt
 
@@ -96,6 +110,7 @@ server/recipai/      de server (alleen de standaardbibliotheek van Python)
   taalmodel.py       de beste laag: het hele recept met context vertalen via llama.cpp, met controle per regel
   taalmodel.json     welke llama-server en welke modellen, met SHA-256 (vastgepind)
   browserhulp.py     headless Chromium voor lastige sites, achter een eigen poortwachter (alleen publieke adressen)
+  archief.py         een bewaarde kopie uit het Internet Archive als de site RecipAI niet binnenlaat
   keukentaal.py      keukentermen, beschermcodes en Nederlandse correcties
   db.py              SQLite: accounts, sessies, mapjes, recepten, gedeelde links
   web.py             de JSON-API en de deelpagina's (/r/<code>)
@@ -139,8 +154,8 @@ Tests:
 
 ```bash
 node --test tests/units.test.mjs                 # omrekenen van maten
-cd server && python3 -m unittest tests/test_extract.py tests/test_vertaler.py tests/test_taalmodel.py tests/test_browserhulp.py
-# de app in een echte browser (Playwright + Chromium): verfijnde vertaling en live editor
+cd server && python3 -m unittest tests/test_extract.py tests/test_vertaler.py tests/test_taalmodel.py tests/test_browserhulp.py tests/test_doorsturen.py
+# de app in een echte browser (Playwright + Chromium): verfijnde vertaling, live editor, doorsturen en het archief
 python3 -m pip install -r requirements-browser.txt && python3 -m playwright install chromium
 python3 -m unittest tests/test_ui.py
 # met echte modellen:

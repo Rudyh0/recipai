@@ -18,6 +18,7 @@ LIMITS = {
     "method": 20,
     "lang": 8,
     "translated_from": 8,
+    "via": 40,  # "archief:2025-03-12" (kopie uit het Internet Archive) of "eigen-browser" (doorgestuurd)
 }
 MAX_GROUPS = 30
 MAX_ITEMS = 200

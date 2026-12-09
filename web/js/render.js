@@ -144,6 +144,12 @@ export class RecipeView {
     this.note = h('div', { class: 'converted-note no-print', hidden: true });
     const notes = [];
     if (r.method === 'ai') notes.push(h('div', { class: 'ai-note' }, h('span', { html: icon('sparkle') }), t('recipe.viaAi')));
+    const archief = /^archief:(\d{4})-(\d{2})-(\d{2})$/.exec(r.via || '');
+    if (archief) {
+      const datum = new Date(Date.UTC(+archief[1], +archief[2] - 1, +archief[3]));
+      const tekst = datum.toLocaleDateString(this.o.lang === 'en' ? 'en-GB' : 'nl-NL', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+      notes.push(h('div', { class: 'ai-note' }, h('span', { html: icon('clock') }), t('recipe.viaArchive', { date: tekst })));
+    }
 
     this.ingList = h('div', { class: 'ing-groups' });
     this.stepList = h('div', { class: 'step-groups' });

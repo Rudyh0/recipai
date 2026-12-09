@@ -651,3 +651,14 @@ body.share-page { overflow: auto; }
 .live-edit .ed-field[data-multiline="1"] { white-space: pre-wrap; }
 @media (hover: none) { .live-edit .ed-field { outline-color: var(--border); } }
 @media (max-width: 600px) { .ed-bar .ed-status { display: none; } .ed-meta { flex-direction: column; align-items: flex-start; gap: 8px; } }
+
+/* ---------------------------------------------------------------- doorsturen vanuit je eigen browser */
+.forward-modal { max-width: 620px; }
+.forward-part { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); }
+.forward-part:first-of-type { border-top: 0; padding-top: 0; }
+.forward-steps { margin: 8px 0 10px; padding-left: 22px; display: grid; gap: 10px; font-size: 0.95rem; }
+.copy-block { display: flex; gap: 8px; align-items: flex-start; margin-top: 6px; }
+.copy-code { flex: 1; min-width: 0; display: block; max-height: 8.5em; overflow: auto; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface); font: 0.78rem/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; word-break: break-all; user-select: all; }
+.btn-small { padding: 6px 10px; font-size: 0.85rem; }
+@media (max-width: 600px) { .copy-block { flex-direction: column; } }

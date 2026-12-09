@@ -429,17 +429,19 @@ KERNEN="$(nproc 2>/dev/null || echo 1)"
 if [ "$VERTALEN" != "ja" ]; then
   TAALMODEL="uit"
 elif [ -z "$TAALMODEL" ]; then
-  if [ "$GEHEUGEN_MB" -ge 7000 ] && [ "$KERNEN" -ge 2 ]; then
+  if [ "$GEHEUGEN_MB" -ge 15000 ] && [ "$KERNEN" -ge 4 ]; then
     if [ "$ALLES_JA" = 1 ] || [ "$HEEFT_TTY" = 0 ]; then
       TAALMODEL="auto"
     else
       info "Voor de beste vertaling kan RecipAI een eigen taalmodel draaien (llama.cpp met Gemma) dat het hele recept"
       info "in één keer vertaalt en de context snapt. De snelle vertaling staat er meteen; het taalmodel verfijnt hem."
-      info "Eenmalig ±3 GB (vanaf 8 GB geheugen) of ±8 GB (vanaf 16 GB) ophalen; alles blijft op deze server."
+      info "Eenmalig ±7,3 GB ophalen; tijdens het vertalen ±8,5 GB geheugen. Alles blijft op deze server."
       if ja_nee "Beste vertaling met een eigen taalmodel?" "j"; then TAALMODEL="auto"; else TAALMODEL="uit"; fi
     fi
   else
     TAALMODEL="uit"
+    info "Het taalmodel voor de beste vertaling heeft minstens 16 GB geheugen en 4 processorkernen nodig;"
+    info "deze server heeft $(awk "BEGIN { printf \"%.1f\", $GEHEUGEN_MB / 1024 }") GB en $KERNEN kernen. De snelle vertaler blijft (en die is ook goed)."
   fi
 fi
 if [ "$TAALMODEL" = "uit" ]; then ok "Taalmodel voor de beste vertaling: nee"; else ok "Taalmodel voor de beste vertaling: ja ($TAALMODEL)"; fi
@@ -556,7 +558,11 @@ sys.exit(0 if any(x["naam"] == sys.argv[1] for x in m["modellen"]) else 1)' "$TA
     fout "Onbekend taalmodel: $TAALMODEL (zie server/recipai/taalmodel.json)"
   fi
   if [ -z "$TAALMODEL_NAAM" ] || [ "$TAALMODEL_NAAM" = "geen" ]; then
-    let_op "Geen taalmodel dat op deze server past (geheugen, processor of schijfruimte); de snelle vertaler blijft."
+    install -d -m 755 "$TAALMODEL_DIR"
+    VRIJ_GB="$(df -Pm "$TAALMODEL_DIR" | awk 'NR == 2 { printf "%.1f", $4 / 1024 }')"
+    let_op "Geen taalmodel neergezet: het grote model heeft 16 GB geheugen, 4 kernen en ±9 GB vrije schijfruimte nodig."
+    info "Deze server: $(awk "BEGIN { printf \"%.1f\", $GEHEUGEN_MB / 1024 }") GB geheugen, $KERNEN kernen, $VRIJ_GB GB vrij in $(dirname "$TAALMODEL_DIR"). De snelle vertaler blijft."
+    rmdir "$TAALMODEL_DIR" 2>/dev/null || true
     TAALMODEL_NAAM=""
   else
     ok "Taalmodel: $TAALMODEL_NAAM"
@@ -753,7 +759,7 @@ cat > "$BEHEER_BIN" <<'BEHEER'
 #   sudo recipai vertaler                   welke taalmodellen de vertaler heeft
 #   sudo recipai vertaler haal alles        alle talen alvast ophalen (anders: zodra nodig)
 #   sudo recipai vertaal "Une phrase."      de vertaler proberen
-#   sudo recipai lees https://...           een receptpagina uitlezen zoals de app dat doet (ook via de browserhulp)
+#   sudo recipai lees https://...           een receptpagina uitlezen zoals de app (ook via browserhulp en archief)
 #   sudo recipai taalmodel                  hoe het taalmodel van de beste vertaling ervoor staat
 #   sudo recipai vertaal --beste "..."      het taalmodel proberen
 set -euo pipefail
@@ -1196,6 +1202,14 @@ schrijf_site() {  # schrijf_site <cert> <key>   (leeg = alleen HTTP)
     echo "    add_header Content-Security-Policy \"default-src 'self'; img-src 'self' data: https: http:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'\" always;"
     echo "    # Altijd even navragen of er een nieuwe versie is (goedkoop dankzij ETag)."
     echo "    add_header Cache-Control \"no-cache\" always;"
+    echo
+    echo "    # Een receptpagina die je eigen browser doorstuurt (bladwijzer of het deelmenu van de iPhone): mag groter zijn"
+    echo "    location ~ ^/api/(ontvang|import-html)\$ {"
+    echo "        limit_req zone=${zone}_api burst=10 nodelay;"
+    echo "        client_max_body_size 9m;"
+    proxy_regels
+    echo "        proxy_read_timeout 120s;"
+    echo "    }"
     echo
     echo "    location /api/ {"
     echo "        limit_req zone=${zone}_api burst=40 nodelay;"

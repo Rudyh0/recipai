@@ -26,6 +26,7 @@ if os.environ.get("RECIPAI_UI_VERPLICHT") == "1" and not PLAYWRIGHT:
 
 from recipai import translate as T  # noqa: E402
 from recipai import web  # noqa: E402
+from test_doorsturen import NepWereld  # noqa: E402
 from test_taalmodel import NepLlama, NepSnel, Omgeving  # noqa: E402
 
 WEB = os.path.join(os.path.dirname(__file__), "..", "..", "web")
@@ -41,7 +42,9 @@ class StilleBestanden(SimpleHTTPRequestHandler):
 class App(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.omgeving = Omgeving(RECIPAI_DEV_ALLOW_PRIVATE="1", RECIPAI_LOG="0", RECIPAI_TRANSLATE=None)
+        cls.wereld = NepWereld()
+        cls.omgeving = Omgeving(RECIPAI_DEV_ALLOW_PRIVATE="1", RECIPAI_LOG="0", RECIPAI_TRANSLATE=None, RECIPAI_BROWSER_URL=None,
+                                RECIPAI_ARCHIEF_API=cls.wereld.basis + "/wayback/available", RECIPAI_ARCHIEF_BASIS=cls.wereld.basis)
         cls.omgeving.__enter__()
         cls.llama = NepLlama(woorden=True)
         cls.llama.vertraging = 1.5
@@ -69,6 +72,7 @@ class App(unittest.TestCase):
             s.shutdown()
             s.server_close()
         cls.llama.stop()
+        cls.wereld.stop()
         T.VERTALER = cls.oud_vertaler
         cls.omgeving.__exit__()
         shutil.rmtree(cls.map, ignore_errors=True)
@@ -165,6 +169,50 @@ class App(unittest.TestCase):
         pg.wait_for_selector("article.recipe:not(.live-edit)")
         self.assertEqual(self.api(pg, "GET", f"recipes/{rid}")["recipe"]["title"], "Oma's koekjes")
         self.assertEqual(pg.locator("h1.recipe-title").inner_text(), "Oma's koekjes")
+        self.assertEqual(self.fouten, [])
+
+    def test_doorsturen_met_de_bladwijzer(self):
+        pg = self.pagina(viewport={"width": 1280, "height": 900})
+        pg.goto(f"{self.url}/import?url={self.wereld.basis}/site/onbekend")
+        pg.wait_for_selector(".err-title", timeout=60000)
+        melding = pg.locator(".assistant-msg p").nth(1).inner_text()
+        self.assertIn("Internet Archive", melding)
+        pg.get_by_role("button", name="Doorsturen vanuit je browser").click()
+        pg.wait_for_selector(".forward-modal a.bookmarklet")
+        code = pg.locator(".forward-modal a.bookmarklet").get_attribute("href")
+        self.assertTrue(code.startswith("javascript:"))
+        self.assertIn("Opdrachten", pg.locator(".forward-modal").inner_text())  # en de uitleg voor de iPhone
+        # Op de receptsite zelf (zoals je eigen browser hem ziet) op de bladwijzer klikken:
+        site = pg.context.new_page()
+        site.goto(f"{self.wereld.basis}/pagina/koekjes")
+        with pg.context.expect_page() as nieuw:
+            site.evaluate(code[len("javascript:"):])
+        app = nieuw.value
+        app.wait_for_selector("h1.recipe-title", timeout=30000)
+        self.assertIn("Chocolate Chip", app.locator("h1.recipe-title").inner_text())
+        self.assertEqual(self.fouten, [])
+
+    def test_doorsturen_met_de_iphone_opdracht(self):
+        # Zo doet de opdracht "Naar RecipAI" het: JSON als bestand naar /api/ontvang, dan het antwoord openen.
+        import urllib.request
+        data = json.dumps({"url": f"{self.wereld.basis}/pagina/koekjes",
+                           "html": open(os.path.join(FIXTURES, "cookies.html"), encoding="utf-8").read()}).encode()
+        req = urllib.request.Request(self.url + "/api/ontvang", data=data, method="POST", headers={"Content-Type": "text/plain"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            open_url = r.read().decode()
+        self.assertTrue(open_url.startswith(self.url + "/import?pagina="), open_url)
+        pg = self.pagina(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+        pg.goto(open_url)
+        pg.wait_for_selector("h1.recipe-title", timeout=30000)
+        self.assertIn("Chocolate Chip", pg.locator("h1.recipe-title").inner_text())
+        self.assertEqual(self.fouten, [])
+
+    def test_kopie_uit_het_archief(self):
+        pg = self.pagina(viewport={"width": 1280, "height": 900})
+        pg.goto(f"{self.url}/import?url={self.wereld.basis}/site/koekjes")
+        pg.wait_for_selector("h1.recipe-title", timeout=60000)
+        self.assertIn("Internet Archive", pg.locator(".recipe").inner_text())
+        self.assertIn("12 maart 2025", pg.locator(".recipe").inner_text())
         self.assertEqual(self.fouten, [])
 
     def test_bewerken_zonder_account(self):

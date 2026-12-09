@@ -44,6 +44,22 @@ jobs:
           grep -q '200 g boter' /tmp/vertaald.json
           grep -qi 'chocolade' /tmp/vertaald.json
           sudo ls -la /var/lib/recipai/modellen
+          # Doorsturen vanuit je eigen browser: een pagina van ruim 1 MB via nginx (bladwijzer: formulier)
+          python3 -c "import sys; h=open('server/tests/fixtures/cookies.html').read(); print(h.replace('</body>', '<!--' + 'x'*1500000 + '--></body>'))" > /tmp/groot.html
+          $W -o /dev/null -D /tmp/kop.txt -H 'Origin: https://receptensite.test' \
+            --data-urlencode "url=https://receptensite.test/koekjes" --data-urlencode "html@/tmp/groot.html" https://recipai.test/api/ontvang
+          grep -i '^location: /import?pagina=' /tmp/kop.txt
+          CODE="$(grep -i '^location:' /tmp/kop.txt | sed 's/.*pagina=//' | tr -d '\r\n')"
+          $W -H 'Content-Type: application/json' -H 'X-RecipAI: 1' -H 'Origin: https://recipai.test' \
+            -d "{\"pagina\": \"$CODE\"}" https://recipai.test/api/import-pagina | tee /tmp/pagina.json
+          grep -q 'Chocolate Chip Cookies' /tmp/pagina.json
+          # en zoals de opdracht op de iPhone het doet: JSON als bestand, antwoord = het adres om te openen
+          python3 -c "import json; print(json.dumps({'url': 'https://receptensite.test/koekjes', 'html': open('/tmp/groot.html').read()}))" > /tmp/opdracht.json
+          $W -H 'Content-Type: text/plain' --data-binary @/tmp/opdracht.json https://recipai.test/api/ontvang | tee /tmp/open.txt
+          grep -q '^https://recipai.test/import?pagina=' /tmp/open.txt
+          # Het echte Internet Archive: een bekend receptadres meteen uit het archief lezen
+          sudo recipai lees --archief "https://www.allrecipes.com/recipe/10813/best-chocolate-chip-cookies/" | tee /tmp/archief.txt
+          grep -q 'Gelukt via het Internet Archive' /tmp/archief.txt
       - name: Browserhulp
         run: |
           set -euxo pipefail

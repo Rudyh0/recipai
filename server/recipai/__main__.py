@@ -65,6 +65,7 @@ def main(argv=None):
 
     le = sub.add_parser("lees", help="een receptpagina uitlezen zoals de app (zo nodig via de browserhulp)")
     le.add_argument("url")
+    le.add_argument("--archief", action="store_true", help="meteen de kopie uit het Internet Archive proberen")
 
     tm = sub.add_parser("taalmodel", help="het taalmodel van de beste vertaler kiezen of ophalen (llama.cpp)")
     tm.add_argument("--kies", action="store_true", help="welk model past op deze machine (of 'geen')")
@@ -202,7 +203,7 @@ def _modellen(a):
 
 
 def _lees(a):
-    from . import browserhulp
+    from . import archief, browserhulp
     from .extract import extract_recipe
     from .fetch import FetchError, fetch_html, normalise_url
     try:
@@ -212,20 +213,30 @@ def _lees(a):
         return 2
     r, hoe = None, "gewone aanvraag"
     t0 = time.time()
-    try:
-        final, html = fetch_html(url)
-        r = extract_recipe(html, final)[0]
-        if r is None:
-            print("Gewone aanvraag: pagina opgehaald, maar geen recept gevonden")
-    except FetchError as e:
-        print(f"Gewone aanvraag: {e.code} {getattr(e, 'detail', '') or ''}".rstrip())
-    if r is None and browserhulp.beschikbaar():
+    if not a.archief:
+        try:
+            final, html = fetch_html(url)
+            r = extract_recipe(html, final)[0]
+            if r is None:
+                print("Gewone aanvraag: pagina opgehaald, maar geen recept gevonden")
+        except FetchError as e:
+            print(f"Gewone aanvraag: {e.code} {getattr(e, 'detail', '') or ''}".rstrip())
+    if r is None and not a.archief and browserhulp.beschikbaar():
         print("Nu met de browserhulp (headless Chromium)...")
         try:
             final, html = browserhulp.open_pagina(url)
             r, hoe = extract_recipe(html, final)[0], "browserhulp"
         except FetchError as e:
             print(f"Browserhulp: {e.code}")
+    if r is None and archief.aan():
+        print("Nu een bewaarde kopie uit het Internet Archive...")
+        try:
+            html, ts, waar = archief.haal(url, deadline=time.time() + 60)
+            r, hoe = extract_recipe(html, url)[0], f"het Internet Archive (versie van {archief.datum(ts)}, {waar})"
+            if r is None:
+                print("Archief: kopie gevonden, maar geen recept erin")
+        except FetchError as e:
+            print(f"Archief: {e.code}")
     if r is None:
         print("Geen recept gevonden.")
         return 1

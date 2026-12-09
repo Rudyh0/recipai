@@ -18,7 +18,7 @@ from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from . import VERSION, ai, browserhulp, translate
+from . import VERSION, ai, archief, browserhulp, translate
 from .db import DB
 from .extract import extract_from_text, extract_recipe, page_text
 from .fetch import FetchError, fetch_html, normalise_url
@@ -26,6 +26,10 @@ from .model import sanitize_recipe
 
 COOKIE = "recipai_sessie"
 MAX_BODY = 1024 * 1024
+# Een pagina die je eigen browser doorstuurt (bladwijzer "→ RecipAI" of het deelmenu van de iPhone): mag groter zijn.
+MAX_PAGINA = 8 * 1024 * 1024
+PAGINA_GELDIG = 600  # seconden
+IMPORT_TIJD = 110  # seconden voor normaal + browser + archief samen (nginx wacht 120 s)
 EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,190}\.[^@\s]{2,63}$")
 TEMPLATES = os.path.join(os.path.dirname(__file__), "templates")
 
@@ -128,6 +132,8 @@ class App:
         self.trust_proxy = trust_proxy
         self.limiter = RateLimiter()
         self.vertaaltaken = Vertaaltaken(self.db)
+        self.paginas = {}  # code -> (tijd, url, html): pagina's die een browser doorstuurde, kort bewaard
+        self.paginas_lock = threading.Lock()
         with open(os.path.join(TEMPLATES, "share.html"), encoding="utf-8") as f:
             self.share_template = f.read()
 
@@ -260,6 +266,10 @@ def make_handler(app):
             self.__dict__.pop("_user", None)
             path = urlsplit(self.path).path
             try:
+                if path == "/api/ontvang" and method == "POST":
+                    # Van een andere site (bladwijzer) of uit de Opdrachten-app (iPhone): bewust zonder CSRF-kopregel.
+                    # Er hangt niets aan je account aan: de pagina wordt alleen even bewaard onder een eenmalige code.
+                    return self.ontvang()
                 if path.startswith("/api/"):
                     if method != "GET":
                         self.check_csrf()
@@ -317,6 +327,10 @@ def make_handler(app):
             # Recepten uitlezen
             if key == ("POST", "import"):
                 return self.import_url()
+            if key == ("POST", "import-pagina"):
+                return self.import_pagina()
+            if key == ("POST", "import-html"):
+                return self.import_html()
             if key == ("POST", "import-text"):
                 return self.import_text()
             if key == ("POST", "translate"):
@@ -472,6 +486,9 @@ def make_handler(app):
         # ------------------------------------------------------------ uitlezen
 
         def import_url(self):
+            """Een recept van een link: eerst gewoon ophalen, dan via de browserhulp (sites die een gewone aanvraag
+            weigeren of het recept met JavaScript tonen), dan een bewaarde kopie uit het Internet Archive. Lukt
+            dat allemaal niet, dan zegt de foutmelding wat er geprobeerd is (de app wijst dan je eigen browser aan)."""
             self.limit("import")
             b = self.body()
             try:
@@ -484,35 +501,61 @@ def make_handler(app):
                     return self.send(200, {"recipe": cached, "cached": True})
             lang = "en-US,en;q=0.9" if b.get("lang") == "en" else "nl-NL,nl;q=0.9,en;q=0.8"
             taal = "en" if b.get("lang") == "en" else "nl"
-            via_browser = False
+            deadline = time.time() + IMPORT_TIJD
+            geprobeerd = {"browser": False, "archief": False}
+            fout = None  # de eerste echte reden waarom het niet lukte
+
+            def uitlezen(text, final_url):
+                nonlocal fout
+                try:
+                    return self.recept_uit_html(text, final_url)
+                except ApiError as e:
+                    if e.code != "no_recipe":
+                        raise
+                    fout = fout or "no_recipe"
+                    return None
+
+            recipe = None
             try:
                 final_url, text = fetch_html(url, accept_language=lang)
+                recipe = uitlezen(text, final_url)
             except FetchError as e:
                 self.log_error("Ophalen mislukt %s: %s", url, e)
-                if e.code != "blocked_by_site" or not browserhulp.beschikbaar():
+                if e.code in ("invalid_url", "blocked_host", "too_large", "not_html"):
                     raise ApiError(422, e.code, {"ai": ai.enabled()}) from e
-                # De site weigert een gewone serveraanvraag: dan met een echte browser.
-                final_url, text = self.via_browser(url, taal)
-                via_browser = True
-            try:
-                recipe = self.recept_uit_html(text, final_url)
-            except ApiError as e:
-                if e.code != "no_recipe" or via_browser or not browserhulp.beschikbaar():
-                    raise
-                # Geen recept gevonden: misschien zet de site het pas met JavaScript op de pagina.
+                fout = e.code
+            # Geweigerd, of geen recept (misschien pas met JavaScript): met een echte browser.
+            if recipe is None and fout in ("blocked_by_site", "no_recipe", "timeout") and browserhulp.beschikbaar() \
+                    and time.time() < deadline - 20:
+                geprobeerd["browser"] = True
                 try:
-                    final_url, text = self.via_browser(url, taal)
-                except ApiError:
-                    raise e from None
-                recipe = self.recept_uit_html(text, final_url)
+                    final_url, text = self.via_browser(url, taal, timeout=min(75, deadline - time.time() - 15))
+                    recipe = uitlezen(text, final_url)
+                except ApiError as e:
+                    if e.code == "rate_limited":
+                        raise
+            # Nog steeds niets: een bewaarde kopie uit het Internet Archive (RecipAI bezoekt de site dan niet).
+            if recipe is None and fout in ("blocked_by_site", "no_recipe", "timeout", "unreachable", "not_found", "http_error") \
+                    and archief.aan() and time.time() < deadline - 5:
+                geprobeerd["archief"] = True
+                try:
+                    html_text, ts, archief_url = archief.haal(url, deadline=deadline)
+                    recipe = uitlezen(html_text, url)
+                    if recipe is not None:
+                        recipe["via"] = f"archief:{archief.datum(ts)}"
+                        self.log_message("Uit het archief (%s): %s", ts, url)
+                except FetchError as e:
+                    self.log_error("Ook niet in het archief %s: %s", url, e)
+            if recipe is None:
+                raise ApiError(422, fout or "no_recipe", {"ai": ai.enabled(), **geprobeerd})
             app.db.cache_put(url, recipe)
             return self.send(200, {"recipe": recipe})
 
-        def via_browser(self, url, taal):
+        def via_browser(self, url, taal, timeout=75):
             if not app.limiter.check(f"browser:{self.client_ip()}", *LIMITS["browser"]):
                 raise ApiError(429, "rate_limited")
             try:
-                return browserhulp.open_pagina(url, taal)
+                return browserhulp.open_pagina(url, taal, timeout=max(15, timeout))
             except FetchError as e:
                 self.log_error("Ook via de browser mislukt %s: %s", url, e)
                 raise ApiError(422, e.code, {"ai": ai.enabled()}) from e
@@ -536,6 +579,100 @@ def make_handler(app):
             recipe = {**sanitize_recipe(recipe), "method": recipe.get("method", "")}
             recipe["lang"] = translate.detect_lang(recipe, meta.get("lang", ""))
             return recipe
+
+        # ------------------------------------------------------------ pagina's uit de browser van de gebruiker
+        # Laat een site RecipAI helemaal niet binnen, dan stuurt je eigen browser de pagina door zoals hij hem al heeft
+        # geladen: met de bladwijzer "→ RecipAI" (computer) of "Naar RecipAI" in het deelmenu (iPhone, Opdrachten).
+        # RecipAI bezoekt de site in dat geval niet.
+
+        def _bewaar_pagina(self, url, html_text):
+            try:
+                url = normalise_url(url) if url else ""
+            except FetchError:
+                url = ""
+            code = secrets.token_urlsafe(18)
+            nu = time.time()
+            with app.paginas_lock:
+                for k in [k for k, v in app.paginas.items() if nu - v[0] > PAGINA_GELDIG]:
+                    del app.paginas[k]
+                while len(app.paginas) >= 30:
+                    del app.paginas[min(app.paginas, key=lambda k: app.paginas[k][0])]
+                app.paginas[code] = (nu, url, html_text)
+            return code
+
+        def _eigen_adres(self):
+            host = self.headers.get("Host") or ""
+            if not re.fullmatch(r"[A-Za-z0-9.-]{1,253}(?::\d{1,5})?", host):
+                host = "localhost"
+            proto = (self.headers.get("X-Forwarded-Proto") or "").lower() if app.trust_proxy else ""
+            if proto not in ("http", "https"):
+                proto = "http" if host.split(":")[0] in ("localhost", "127.0.0.1") else "https"
+            return f"{proto}://{host}"
+
+        def ontvang(self):
+            """POST /api/ontvang: een pagina uit je eigen browser.
+            - Formulier (bladwijzer): bewaart de pagina even en stuurt de browser door naar /import?pagina=<code>.
+            - JSON {url, html} (deelmenu van de iPhone, Opdrachten-app): antwoordt met het adres dat de opdracht
+              daarna opent (platte tekst); bij een fout een adres dat de fout laat zien."""
+            ctype = (self.headers.get("Content-Type") or "").lower()
+            formulier = "application/x-www-form-urlencoded" in ctype
+
+            def terug(waar):
+                if formulier:
+                    return self.send(303, b"", "text/plain; charset=utf-8", headers={"Location": waar, "Cache-Control": "no-store"})
+                return self.send(200, (self._eigen_adres() + waar).encode(), "text/plain; charset=utf-8",
+                                 headers={"Cache-Control": "no-store"})
+            if not app.limiter.check(f"import:{self.client_ip()}", *LIMITS["import"]):
+                return terug("/import?fout=rate_limited")
+            n = int(self.headers.get("Content-Length") or 0)
+            if n > MAX_PAGINA:
+                self.close_connection = True
+                return terug("/import?fout=too_large")
+            raw = self.rfile.read(n) if n else b""
+            if formulier:
+                velden = parse_qs(raw.decode("utf-8", "replace"), max_num_fields=5)
+                url, pagina = (velden.get("url") or [""])[0], (velden.get("html") or [""])[0]
+            else:
+                try:
+                    d = json.loads(raw.decode("utf-8", "replace").strip() or "{}")
+                    if isinstance(d, str):  # de opdracht stuurde de tekst nog eens als JSON-tekst
+                        d = json.loads(d)
+                except ValueError:
+                    d = {}
+                d = d if isinstance(d, dict) else {}
+                url, pagina = str(d.get("url") or ""), str(d.get("html") or "")
+            if len(pagina) < 100:
+                return terug("/import?fout=no_recipe")
+            return terug("/import?pagina=" + self._bewaar_pagina(url, pagina))
+
+        def import_pagina(self):
+            """POST /api/import-pagina {pagina}: de doorgestuurde pagina uitlezen (één keer)."""
+            self.limit("import")
+            code = str(self.body().get("pagina") or "")
+            with app.paginas_lock:
+                item = app.paginas.pop(code, None)
+            if not item or time.time() - item[0] > PAGINA_GELDIG:
+                raise ApiError(410, "page_expired")
+            _, url, html_text = item
+            recipe = self.recept_uit_html(html_text, url)
+            recipe["via"] = "eigen-browser"
+            return self.send(200, {"recipe": recipe})
+
+        def import_html(self):
+            """POST /api/import-html {url, html}: hetzelfde, via de app zelf (als de receptsite geen formulieren
+            naar buiten toestaat, stuurt de bladwijzer de pagina met een bericht naar het RecipAI-venster)."""
+            self.limit("import")
+            b = self.body(MAX_PAGINA)
+            html_text = str(b.get("html") or "")
+            if len(html_text) < 100:
+                raise ApiError(400, "no_recipe")
+            try:
+                url = normalise_url(str(b.get("url") or "")) if b.get("url") else ""
+            except FetchError:
+                url = ""
+            recipe = self.recept_uit_html(html_text, url)
+            recipe["via"] = "eigen-browser"
+            return self.send(200, {"recipe": recipe})
 
         def import_text(self):
             self.limit("import")

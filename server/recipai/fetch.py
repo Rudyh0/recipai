@@ -145,8 +145,8 @@ def _charset(content_type, body):
     return "utf-8"
 
 
-def fetch_html(url, accept_language="nl-NL,nl;q=0.9,en;q=0.8"):
-    """Haal een HTML-pagina op. Geeft (eind_url, tekst) terug."""
+def fetch_html(url, accept_language="nl-NL,nl;q=0.9,en;q=0.8", soort="html", timeout=TIMEOUT):
+    """Haal een HTML-pagina op (of met soort="json" een JSON-antwoord). Geeft (eind_url, tekst) terug."""
     url = normalise_url(url)
     for _ in range(MAX_REDIRECTS + 1):
         parts = urlsplit(url)
@@ -154,13 +154,13 @@ def fetch_html(url, accept_language="nl-NL,nl;q=0.9,en;q=0.8"):
         port = parts.port or (443 if https else 80)
         addrs = _resolve(parts.hostname, port)
         cls = _PinnedHTTPS if https else _PinnedHTTP
-        conn = cls(parts.hostname, port, addrs, TIMEOUT)
+        conn = cls(parts.hostname, port, addrs, timeout)
         path = parts.path or "/"
         if parts.query:
             path += "?" + parts.query
         headers = {
             "User-Agent": USER_AGENT,
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept": "application/json" if soort == "json" else "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language": accept_language,
             "Accept-Encoding": "gzip, deflate",
             "Upgrade-Insecure-Requests": "1",
@@ -204,7 +204,7 @@ def fetch_html(url, accept_language="nl-NL,nl;q=0.9,en;q=0.8"):
             raise FetchError("not_found")
         if status >= 400:
             raise FetchError("http_error", str(status))
-        if ctype and not re.search(r"html|xml|text/plain", ctype, re.I):
+        if ctype and not re.search(r"json|javascript" if soort == "json" else r"html|xml|text/plain", ctype, re.I):
             raise FetchError("not_html", ctype)
         text = body.decode(_charset(ctype, body), "replace")
         return url, text
