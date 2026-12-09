@@ -130,12 +130,14 @@ RECIPAI_MODELLEN=/tmp/modellen python3 -m unittest tests/test_vertaler_echt.py
 
 ### Getest op echte recepten
 
-`tests/corpus/run_corpus.py` laat RecipAI los op de opgeslagen pagina's van het open-source project [recipe-scrapers](https://github.com/hhursev/recipe-scrapers) (ruim 650 echte receptensites, in tientallen talen) en vergelijkt de uitkomst met hun verwachte antwoord:
+Twee testsets, allebei zonder AI-hulp:
+
+- **recipe-scrapers** (`tests/corpus/run_corpus.py`): de opgeslagen pagina's van het open-source project [recipe-scrapers](https://github.com/hhursev/recipe-scrapers), ruim 650 receptensites in tientallen talen, met hun verwachte antwoord. Vier rondes van 100 sites: 99, 100, 94 en 96 goed.
+- **Live testcorpus** (workflow *Lab - testcorpus*): 1667 nieuwe pagina's van 446 sites, vers opgehaald en vergeleken met wat recipe-scrapers ervan maakt. Met `--alle-paginas` krijgt elke ronde 100 pagina's die nog niet eerder getest zijn. Zo kun je eerlijk meten: eerst de ronde draaien, dan pas kijken en verbeteren.
 
 ```bash
-git clone --depth 1 --filter=blob:none --sparse https://github.com/hhursev/recipe-scrapers /tmp/rs
-git -C /tmp/rs sparse-checkout set tests/test_data
-python3 tests/corpus/run_corpus.py /tmp/rs/tests/test_data 100 2026 1   # ronde 1 = de eerste 100 willekeurige sites
+python3 tests/corpus/run_corpus.py /tmp/rs/tests/test_data 100 2026 1            # recipe-scrapers, ronde 1
+python3 tests/corpus/run_corpus.py /tmp/testcorpus 100 1 6 --alle-paginas        # live corpus, ronde 6 (nog nieuw)
 ```
 
-Zonder AI-hulp haalde RecipAI bij de laatste meting 387 van de 400 recepten goed binnen (vier rondes van 100 verschillende sites).
+Op het live corpus scoorden vijf nieuwe rondes de eerste keer 99, 97, 95, 94 en 96 van de 100. Na algemene verbeteringen halen alle vijf 100%, op drie gevallen na waarin de verwachting zelf niet klopt (en één testpagina zonder recept, die niet meetelt). Die drie staan met de reden in `tests/corpus/beoordeling.json` en worden apart gemeld.

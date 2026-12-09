@@ -127,7 +127,9 @@ EN_NL = {
     "pecans": "pecannoten", "hazelnuts": "hazelnoten", "cashews": "cashewnoten", "peanuts": "pinda's", "pine nuts": "pijnboompitten",
     "pistachios": "pistachenoten", "peanut butter": "pindakaas", "creamy peanut butter": "smeuïge pindakaas", "tahini": "tahin",
     "sesame seeds": "sesamzaad", "chia seeds": "chiazaad", "flaxseed": "lijnzaad", "sunflower seeds": "zonnebloempitten",
-    "pumpkin seeds": "pompoenpitten", "sprig of thyme": "takje tijm", "sprigs of thyme": "takjes tijm", "sprig of rosemary": "takje rozemarijn",
+    "pumpkin seeds": "pompoenpitten", "chocolate chip cookies": "chocolate chip cookies", "chocolate chip cookie": "chocolate chip cookie",
+    "weeknight": "doordeweekse", "pulled pork": "pulled pork", "pulled chicken": "pulled chicken", "pulled beef": "pulled beef",
+    "sliders": "sliders", "slider": "slider", "sprig of thyme": "takje tijm", "sprigs of thyme": "takjes tijm", "sprig of rosemary": "takje rozemarijn",
     "sprigs of rosemary": "takjes rozemarijn", "sprig thyme": "takje tijm", "nigella seeds": "nigellazaad", "nigella": "nigellazaad", "black cumin": "zwarte komijn",
     "black cumin seeds": "zwarte komijnzaad", "kalonji": "nigellazaad",
     # vlees en vis
@@ -187,6 +189,17 @@ KOPJES_NL = {
     "for garnish": "Ter garnering", "garnish": "Garnering", "topping": "Topping", "toppings": "Toppings", "sauce": "Saus",
     "dough": "Deeg", "filling": "Vulling", "frosting": "Glazuur", "glaze": "Glazuur", "dressing": "Dressing", "marinade": "Marinade",
     "crust": "Bodem", "notes": "Tips", "equipment": "Benodigdheden",
+    "bake": "Bakken", "baking": "Bakken", "to bake": "Bakken", "cook": "Koken", "cooking": "Koken", "prep": "Voorbereiding",
+    "preparation": "Voorbereiding", "to prepare": "Voorbereiding", "assembly": "Samenstellen", "assemble": "Samenstellen",
+    "to assemble": "Samenstellen", "serve": "Serveren", "serving": "Serveren", "storage": "Bewaren", "to store": "Bewaren",
+    "make ahead": "Vooraf maken", "batter": "Beslag", "for the batter": "Voor het beslag", "icing": "Glazuur",
+    "for the icing": "Voor het glazuur", "base": "Bodem", "for the base": "Voor de bodem", "for the meat": "Voor het vlees",
+    "for the chicken": "Voor de kip", "for the rice": "Voor de rijst", "for the vegetables": "Voor de groenten",
+    "for the pasta": "Voor de pasta", "for the soup": "Voor de soep", "for the salsa": "Voor de salsa", "for the cream": "Voor de room",
+    "for the syrup": "Voor de siroop", "for the pastry": "Voor het deeg", "for the meatballs": "Voor de gehaktballen",
+    "salad": "Salade", "rice": "Rijst", "vegetables": "Groenten", "meat": "Vlees", "soup": "Soep", "cake": "Cake",
+    "pastry": "Deeg", "syrup": "Siroop", "cream": "Room", "whipped cream": "Slagroom", "garnishes": "Garnering",
+    "optional": "Optioneel", "optional toppings": "Toppings (optioneel)", "for decoration": "Ter decoratie", "decoration": "Decoratie",
 }
 
 # Bekende fouten van het vertaalmodel (na vertaling, Nederlands). Gevonden met lab/termen.py op echte recepten.
@@ -366,7 +379,7 @@ _BREUKGETAL = re.compile(r"(?<![\w/])(?:\d+\s+)?(?:\d+\s*/\s*\d+|[½¼¾⅓⅔�
 
 # Losse woorden die het model vaak verkeerd doet; meerwoordige termen uit de lijst worden altijd beschermd.
 _LASTIG = """cornstarch cornflour cilantro zucchini zucchinis eggplant eggplants scallion scallions skillet skillets broiler
-parchment arugula chickpeas shallot shallots molasses panko sriracha tahini half-and-half nigella kalonji flour""".split()
+parchment arugula chickpeas shallot shallots molasses panko sriracha tahini half-and-half nigella kalonji flour weeknight""".split()
 _EXTRA_EN_NL = {"scallion whites": "het wit van de lente-uitjes", "scallion greens": "het groen van de lente-uitjes",
                 "parchment": "bakpapier", "skillets": "koekenpannen", "zucchinis": "courgettes", "eggplants": "aubergines",
                 "cheesecake": "cheesecake", "egg wash": "losgeklopt ei", "cream cheese frosting": "roomkaasglazuur",

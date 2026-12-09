@@ -179,6 +179,17 @@ class Model:
         return [_herstel_onbekend(sp_t.decode(r.hypotheses[0])) for r in res]
 
 
+def _zinsletters(tekst):
+    """Engelse titels staan vaak In Hoofdletters Per Woord; een vertaalmodel houdt zulke woorden dan voor een naam
+    en laat ze staan ("Best Chocolate Chip Cookies"). Daarom eerst naar gewone zinsletters (afkortingen als BBQ blijven)."""
+    woorden = tekst.split()
+    lang = [w for w in woorden if re.match(r"[^\W\d_]{3,}", w)]
+    if len(lang) < 2 or sum(1 for w in lang if w[0].isupper()) < 0.6 * len(lang):
+        return tekst
+    uit = [w if k == 0 or not (w[:1].isupper() and w[1:].islower()) else w.lower() for k, w in enumerate(woorden)]
+    return " ".join(uit)
+
+
 # Het doelvocabulaire van sommige modellen mist é/è/ñ...: "sauté" komt dan terug als "saut ⁇". Bekende woorden herstellen.
 _GEACCENTUEERD = """sauté sautéed sautéing sautés crème purée puréed café soufflé flambé flambéed rosé entrée frappé consommé glacé
 fraîche crêpe crêpes pâté jalapeño jalapeños piña brûlée gruyère béchamel mélange entrecôte açaí naïve""".split()
@@ -341,6 +352,7 @@ class Vertaler:
 
     def vertaal(self, items, bron, doel):
         """items: lijst van (soort, tekst) met soort in titel/ingr/stap/kop/tekst. Geeft vertalingen terug."""
+        items = list(items)
         uit = [None] * len(items)
         groepen = {}
         for i, (soort, tekst) in enumerate(items):
@@ -352,6 +364,9 @@ class Vertaler:
             if c is not None:
                 uit[i] = c
                 continue
+            if soort in ("titel", "kop") and bron == "en":
+                tekst = _zinsletters(tekst)
+                items[i] = (soort, tekst)
             vast = keukentaal.vaste_vertaling(tekst, bron, doel) if soort in ("ingr", "kop", "titel") else None
             if vast is not None:
                 uit[i] = vast
