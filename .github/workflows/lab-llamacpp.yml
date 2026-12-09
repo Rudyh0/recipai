@@ -25,10 +25,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p /tmp/lc && cd /tmp/lc
-          gh release view --repo ggml-org/llama.cpp --json tagName,assets --jq '.tagName, (.assets[].name)' | tee /tmp/lc/assets.txt | grep -i ubuntu || true
-          naam="$(grep -iE 'ubuntu' /tmp/lc/assets.txt | grep -iE 'x64|x86_64|amd64' | grep -viE 'vulkan|cuda|rocm|hip|sycl|opencl|musa|kompute' | head -n 1)"
-          echo "gekozen: $naam"
-          gh release download --repo ggml-org/llama.cpp --pattern "$naam" -D /tmp/lc
+          naam=""; tag=""
+          for t in $(gh release list --repo ggml-org/llama.cpp --limit 6 --json tagName --jq '.[].tagName'); do
+            gh release view "$t" --repo ggml-org/llama.cpp --json assets --jq '.assets[].name' > assets.txt
+            naam="$(grep -iE 'ubuntu|linux' assets.txt | grep -iE 'x64|x86_64|amd64' \
+                    | grep -viE 'vulkan|cuda|rocm|hip|sycl|opencl|musa|kompute|openvino|s390' | head -n 1)"
+            if [ -n "$naam" ]; then tag="$t"; break; fi
+            echo "$t: geen Linux-build ($(wc -l < assets.txt) bestanden)"; head -n 40 assets.txt
+          done
+          echo "gekozen: $tag / $naam"
+          gh release download "$tag" --repo ggml-org/llama.cpp --pattern "$naam" -D /tmp/lc
           case "$naam" in *.zip) unzip -q "$naam" ;; *.tar.gz|*.tgz) tar -xzf "$naam" ;; esac
           find . -name llama-server -type f
       - name: Model ophalen
