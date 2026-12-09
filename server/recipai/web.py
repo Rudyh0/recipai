@@ -1,0 +1,609 @@
+"""De HTTP-server van RecipAI: een JSON-API en de deelpagina's (/r/<code>).
+
+Achter nginx draait hij op 127.0.0.1. Voor lokaal ontwikkelen kan hij ook zelf
+de website serveren (met --web).
+"""
+
+import html
+import json
+import mimetypes
+import os
+import re
+import threading
+import time
+from collections import defaultdict, deque
+from http import cookies
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+from . import VERSION, ai, translate
+from .db import DB
+from .extract import extract_from_text, extract_recipe, page_text
+from .fetch import FetchError, fetch_html, normalise_url
+from .model import sanitize_recipe
+
+COOKIE = "recipai_sessie"
+MAX_BODY = 1024 * 1024
+EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,190}\.[^@\s]{2,63}$")
+TEMPLATES = os.path.join(os.path.dirname(__file__), "templates")
+
+
+class ApiError(Exception):
+    def __init__(self, status, code, extra=None):
+        super().__init__(code)
+        self.status = status
+        self.code = code
+        self.extra = extra or {}
+
+
+# ----------------------------------------------------------------------------- snelheidslimieten
+
+class RateLimiter:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.hits = defaultdict(deque)
+
+    def check(self, key, limit, window):
+        t = time.monotonic()
+        with self.lock:
+            q = self.hits[key]
+            while q and q[0] < t - window:
+                q.popleft()
+            if len(q) >= limit:
+                return False
+            q.append(t)
+            if len(self.hits) > 50000:  # nooit onbeperkt groeien
+                self.hits.clear()
+            return True
+
+
+LIMITS = {
+    "login": (10, 600),
+    "register": (5, 3600),
+    "import": (40, 600),
+    "ai": (20, 600),
+    "translate": (60, 600),
+    "share": (30, 3600),
+}
+
+
+# ----------------------------------------------------------------------------- server
+
+class App:
+    def __init__(self, db_path, web_dir=None, registration=True, trust_proxy=True):
+        self.db = DB(db_path)
+        self.web_dir = os.path.abspath(web_dir) if web_dir else None
+        self.registration = registration
+        self.trust_proxy = trust_proxy
+        self.limiter = RateLimiter()
+        with open(os.path.join(TEMPLATES, "share.html"), encoding="utf-8") as f:
+            self.share_template = f.read()
+
+
+def make_handler(app):
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "RecipAI"
+        sys_version = ""
+        protocol_version = "HTTP/1.1"
+
+        # ------------------------------------------------------------ hulp
+
+        def log_message(self, fmt, *args):  # noqa: D401 (korter logboek)
+            if os.environ.get("RECIPAI_LOG", "1") != "0":
+                super().log_message(fmt, *args)
+
+        def client_ip(self):
+            ip = self.client_address[0]
+            if app.trust_proxy and ip in ("127.0.0.1", "::1"):
+                ip = self.headers.get("X-Real-IP") or ip
+            return ip
+
+        def https(self):
+            return self.headers.get("X-Forwarded-Proto", "").lower() == "https"
+
+        def base_url(self):
+            host = self.headers.get("Host") or "localhost"
+            return ("https://" if self.https() else "http://") + host
+
+        def limit(self, kind):
+            n, w = LIMITS[kind]
+            if not app.limiter.check(f"{kind}:{self.client_ip()}", n, w):
+                raise ApiError(429, "rate_limited")
+
+        def send(self, status, body, ctype="application/json; charset=utf-8", headers=None):
+            if isinstance(body, (dict, list)):
+                body = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            elif isinstance(body, str):
+                body = body.encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            if ctype.startswith("application/json"):
+                self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            for k, v in (headers or {}).items():
+                if isinstance(v, list):
+                    for x in v:
+                        self.send_header(k, x)
+                else:
+                    self.send_header(k, v)
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        def body(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            if n > MAX_BODY:
+                raise ApiError(413, "too_large")
+            raw = self.rfile.read(n) if n else b""
+            if not raw:
+                return {}
+            try:
+                data = json.loads(raw.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError) as e:
+                raise ApiError(400, "bad_json") from e
+            if not isinstance(data, dict):
+                raise ApiError(400, "bad_json")
+            return data
+
+        def token(self):
+            c = cookies.SimpleCookie()
+            try:
+                c.load(self.headers.get("Cookie") or "")
+            except cookies.CookieError:
+                return None
+            m = c.get(COOKIE)
+            return m.value if m else None
+
+        def user(self):
+            if not hasattr(self, "_user"):
+                self._user = app.db.session_user(self.token())
+            return self._user
+
+        def need_user(self):
+            u = self.user()
+            if not u:
+                raise ApiError(401, "login_required")
+            return u
+
+        def session_cookie(self, token, max_age):
+            parts = [f"{COOKIE}={token}", "Path=/", "HttpOnly", "SameSite=Lax", f"Max-Age={max_age}"]
+            if self.https():
+                parts.append("Secure")
+            return "; ".join(parts)
+
+        def check_csrf(self):
+            # Een eigen header kan een andere website niet meesturen zonder CORS, en CORS staat uit.
+            if self.headers.get("X-RecipAI") != "1":
+                raise ApiError(403, "csrf")
+            origin = self.headers.get("Origin")
+            if origin:
+                host = urlsplit(origin).netloc
+                if host and host != (self.headers.get("Host") or ""):
+                    raise ApiError(403, "csrf")
+
+        # ------------------------------------------------------------ HTTP-methodes
+
+        def do_GET(self):
+            self.route("GET")
+
+        def do_HEAD(self):
+            self.route("GET")
+
+        def do_POST(self):
+            self.route("POST")
+
+        def do_PUT(self):
+            self.route("PUT")
+
+        def do_PATCH(self):
+            self.route("PATCH")
+
+        def do_DELETE(self):
+            self.route("DELETE")
+
+        def route(self, method):
+            # Met keep-alive handelt dezelfde handler meerdere verzoeken af: niets van een vorig verzoek onthouden.
+            self.__dict__.pop("_user", None)
+            path = urlsplit(self.path).path
+            try:
+                if path.startswith("/api/"):
+                    if method != "GET":
+                        self.check_csrf()
+                    return self.api(method, path[5:])
+                if method == "GET" and path.startswith("/r/"):
+                    return self.share_page(path[3:].strip("/"))
+                if method == "GET" and app.web_dir:
+                    return self.static(path)
+                self.send(404, {"error": "not_found"})
+            except ApiError as e:
+                self.send(e.status, {"error": e.code, **e.extra})
+            except BrokenPipeError:
+                pass
+            except Exception as e:  # noqa: BLE001
+                self.log_error("Fout: %r", e)
+                import traceback
+                traceback.print_exc()
+                try:
+                    self.send(500, {"error": "server_error"})
+                except OSError:
+                    pass
+
+        # ------------------------------------------------------------ API
+
+        def api(self, method, p):
+            parts = [x for x in p.split("/") if x]
+            key = (method, parts[0] if parts else "")
+            n = len(parts)
+
+            if key == ("GET", "status"):
+                return self.send(200, {"ok": True, "version": VERSION, "ai": ai.enabled(), "translate": translate.enabled(),
+                                       "registration": app.registration})
+
+            # Account
+            if key == ("GET", "me"):
+                u = self.user()
+                return self.send(200, {"user": self.user_json(u) if u else None})
+            if key == ("POST", "register"):
+                return self.register()
+            if key == ("POST", "login"):
+                return self.login()
+            if key == ("POST", "logout"):
+                t = self.token()
+                if t:
+                    app.db.delete_session(t)
+                return self.send(200, {"ok": True}, headers={"Set-Cookie": self.session_cookie("", 0)})
+            if key == ("PATCH", "me"):
+                return self.update_me()
+            if method == "POST" and parts == ["me", "password"]:
+                return self.change_password()
+            if key == ("DELETE", "me"):
+                return self.delete_me()
+
+            # Recepten uitlezen
+            if key == ("POST", "import"):
+                return self.import_url()
+            if key == ("POST", "import-text"):
+                return self.import_text()
+            if key == ("POST", "translate"):
+                return self.translate()
+
+            # Bibliotheek
+            if key == ("GET", "library"):
+                return self.send(200, app.db.library(self.need_user()["id"]))
+            if key == ("POST", "recipes") and n == 1:
+                return self.save_recipe()
+            if parts[:1] == ["recipes"] and n == 2:
+                return self.recipe(method, parts[1])
+            if parts[:1] == ["recipes"] and n == 3 and parts[2] == "share":
+                uid = self.need_user()["id"]
+                if method == "POST":
+                    token = app.db.share_recipe(uid, parts[1])
+                    if not token:
+                        raise ApiError(404, "not_found")
+                    return self.send(200, {"token": token, "url": f"{self.base_url()}/r/{token}"})
+                if method == "DELETE":
+                    app.db.unshare_recipe(uid, parts[1])
+                    return self.send(200, {"ok": True})
+            if key == ("POST", "share"):
+                self.limit("share")
+                try:
+                    r = sanitize_recipe(self.body().get("recipe"))
+                except ValueError as e:
+                    raise ApiError(400, str(e)) from e
+                token = app.db.share_snapshot(r)
+                return self.send(200, {"token": token, "url": f"{self.base_url()}/r/{token}"})
+            if key == ("GET", "shared") and n == 2:
+                r = app.db.shared(parts[1])
+                if not r:
+                    raise ApiError(404, "not_found")
+                return self.send(200, {"recipe": r})
+
+            # Mappen
+            if key == ("POST", "folders") and n == 1:
+                uid = self.need_user()["id"]
+                name = self.folder_name(self.body().get("name"))
+                if len(app.db.folders(uid)) >= 200:
+                    raise ApiError(400, "too_many")
+                return self.send(200, {"folder": app.db.create_folder(uid, name)})
+            if key == ("PUT", "folders") and n == 2 and parts[1] == "order":
+                uid = self.need_user()["id"]
+                ids = self.body().get("ids") or []
+                app.db.reorder_folders(uid, [str(i) for i in ids][:500])
+                return self.send(200, {"ok": True})
+            if parts[:1] == ["folders"] and n == 2:
+                uid = self.need_user()["id"]
+                if method == "PATCH":
+                    ok = app.db.rename_folder(uid, parts[1], self.folder_name(self.body().get("name")))
+                elif method == "DELETE":
+                    q = parse_qs(urlsplit(self.path).query)
+                    ok = app.db.delete_folder(uid, parts[1], with_recipes=q.get("recepten", ["0"])[0] == "1")
+                else:
+                    raise ApiError(405, "method")
+                if not ok:
+                    raise ApiError(404, "not_found")
+                return self.send(200, {"ok": True})
+
+            raise ApiError(404, "not_found")
+
+        @staticmethod
+        def user_json(u):
+            return {"id": u["id"], "email": u["email"], "name": u["name"], "lang": u["lang"], "units": u["units"], "theme": u["theme"]}
+
+        @staticmethod
+        def folder_name(v):
+            name = re.sub(r"\s+", " ", str(v or "")).strip()[:60]
+            if not name:
+                raise ApiError(400, "name_required")
+            return name
+
+        # ------------------------------------------------------------ account
+
+        def register(self):
+            if not app.registration:
+                raise ApiError(403, "registration_closed")
+            self.limit("register")
+            b = self.body()
+            email = str(b.get("email") or "").strip()
+            pw = str(b.get("password") or "")
+            name = re.sub(r"\s+", " ", str(b.get("name") or "")).strip()[:60]
+            if not EMAIL_RE.match(email):
+                raise ApiError(400, "email_invalid")
+            if len(pw) < 8:
+                raise ApiError(400, "password_short")
+            if len(pw) > 200:
+                raise ApiError(400, "password_long")
+            if app.db.user_by_email(email):
+                raise ApiError(409, "email_taken")
+            lang = b.get("lang") if b.get("lang") in ("nl", "en") else "nl"
+            units = b.get("units") if b.get("units") in ("metric", "us") else "metric"
+            uid = app.db.create_user(email, name or email.split("@")[0], pw, lang, units)
+            token = app.db.create_session(uid)
+            u = app.db.user_by_id(uid)
+            return self.send(200, {"user": self.user_json(u)},
+                             headers={"Set-Cookie": self.session_cookie(token, 90 * 86400)})
+
+        def login(self):
+            self.limit("login")
+            b = self.body()
+            u = app.db.verify_login(str(b.get("email") or "").strip(), str(b.get("password") or "")[:200])
+            if not u:
+                raise ApiError(401, "login_failed")
+            token = app.db.create_session(u["id"])
+            return self.send(200, {"user": self.user_json(u)},
+                             headers={"Set-Cookie": self.session_cookie(token, 90 * 86400)})
+
+        def update_me(self):
+            u = self.need_user()
+            b = self.body()
+            f = {}
+            if "name" in b:
+                f["name"] = re.sub(r"\s+", " ", str(b["name"] or "")).strip()[:60] or u["name"]
+            if b.get("lang") in ("nl", "en"):
+                f["lang"] = b["lang"]
+            if b.get("units") in ("metric", "us"):
+                f["units"] = b["units"]
+            if b.get("theme") in ("system", "dark", "light"):
+                f["theme"] = b["theme"]
+            app.db.update_user(u["id"], **f)
+            return self.send(200, {"user": self.user_json(app.db.user_by_id(u["id"]))})
+
+        def change_password(self):
+            u = self.need_user()
+            self.limit("login")
+            b = self.body()
+            if not app.db.check_password(str(b.get("old") or ""), u["pw_hash"]):
+                raise ApiError(401, "login_failed")
+            new = str(b.get("new") or "")
+            if len(new) < 8:
+                raise ApiError(400, "password_short")
+            app.db.set_password(u["id"], new)
+            token = app.db.create_session(u["id"])
+            return self.send(200, {"ok": True}, headers={"Set-Cookie": self.session_cookie(token, 90 * 86400)})
+
+        def delete_me(self):
+            u = self.need_user()
+            self.limit("login")
+            if not app.db.check_password(str(self.body().get("password") or ""), u["pw_hash"]):
+                raise ApiError(401, "login_failed")
+            app.db.delete_user(u["id"])
+            return self.send(200, {"ok": True}, headers={"Set-Cookie": self.session_cookie("", 0)})
+
+        # ------------------------------------------------------------ uitlezen
+
+        def import_url(self):
+            self.limit("import")
+            b = self.body()
+            try:
+                url = normalise_url(b.get("url"))
+            except FetchError as e:
+                raise ApiError(400, e.code) from e
+            if not b.get("fresh"):
+                cached = app.db.cache_get(url)
+                if cached:
+                    return self.send(200, {"recipe": cached, "cached": True})
+            lang = "en-US,en;q=0.9" if b.get("lang") == "en" else "nl-NL,nl;q=0.9,en;q=0.8"
+            try:
+                final_url, text = fetch_html(url, accept_language=lang)
+            except FetchError as e:
+                self.log_error("Ophalen mislukt %s: %s", url, e)
+                raise ApiError(422, e.code, {"ai": ai.enabled()}) from e
+            recipe, root, meta = extract_recipe(text, final_url)
+            if recipe is None and ai.enabled():
+                if not app.limiter.check(f"ai:{self.client_ip()}", *LIMITS["ai"]):
+                    raise ApiError(429, "rate_limited")
+                try:
+                    r = ai.extract_with_ai(page_text(root), final_url, meta.get("og:title") or meta.get("title", ""))
+                    if r:
+                        from .extract import finalize
+                        recipe = finalize(r, final_url, meta)
+                        recipe["method"] = "ai"
+                except ai.AIError as e:
+                    self.log_error("AI mislukt: %s", e)
+            if recipe is None:
+                raise ApiError(422, "no_recipe", {"ai": ai.enabled()})
+            recipe = {**sanitize_recipe(recipe), "method": recipe.get("method", "")}
+            recipe["lang"] = translate.detect_lang(recipe, meta.get("lang", ""))
+            app.db.cache_put(url, recipe)
+            return self.send(200, {"recipe": recipe})
+
+        def import_text(self):
+            self.limit("import")
+            text = str(self.body().get("text") or "")[:60000]
+            if len(text.strip()) < 20:
+                raise ApiError(400, "text_short")
+            recipe = None
+            if ai.enabled():
+                if not app.limiter.check(f"ai:{self.client_ip()}", *LIMITS["ai"]):
+                    raise ApiError(429, "rate_limited")
+                try:
+                    recipe = ai.extract_with_ai(text[:24000])
+                except ai.AIError as e:
+                    self.log_error("AI mislukt: %s", e)
+            if recipe is None:
+                recipe = extract_from_text(text)
+            if recipe is None:
+                raise ApiError(422, "no_recipe", {"ai": ai.enabled()})
+            out = {**sanitize_recipe(recipe), "method": recipe.get("method", "text")}
+            out["lang"] = translate.detect_lang(out)
+            return self.send(200, {"recipe": out})
+
+        def translate(self):
+            if not translate.enabled():
+                raise ApiError(400, "translate_disabled")
+            self.limit("translate")
+            b = self.body()
+            lang = b.get("lang") if b.get("lang") in ("nl", "en") else "nl"
+            try:
+                r = sanitize_recipe(b.get("recipe"))
+            except ValueError as e:
+                raise ApiError(400, str(e)) from e
+            if not r.get("lang"):
+                r["lang"] = translate.detect_lang(r)
+            if r["lang"] == lang:
+                return self.send(200, {"recipe": r})
+            try:
+                out = translate.translate_recipe(r, lang, app.db)
+            except (translate.TranslateError, ai.AIError, ValueError) as e:
+                self.log_error("Vertalen mislukt: %s", e)
+                raise ApiError(502, "translate_failed") from e
+            return self.send(200, {"recipe": {**sanitize_recipe(out), "method": out.get("method", "")}})
+
+        # ------------------------------------------------------------ recepten
+
+        def save_recipe(self):
+            uid = self.need_user()["id"]
+            b = self.body()
+            try:
+                r = sanitize_recipe(b.get("recipe"))
+            except ValueError as e:
+                raise ApiError(400, str(e)) from e
+            fid = b.get("folder_id") or None
+            if fid and not app.db.folder_owned(uid, fid):
+                fid = None
+            if len(app.db.library(uid)["recipes"]) >= 5000:
+                raise ApiError(400, "too_many")
+            rid = app.db.save_recipe(uid, r, fid)
+            return self.send(200, {"id": rid, "recipe": r})
+
+        def recipe(self, method, rid):
+            uid = self.need_user()["id"]
+            if method == "GET":
+                r = app.db.get_recipe(uid, rid)
+                if not r:
+                    raise ApiError(404, "not_found")
+                return self.send(200, r)
+            if method in ("PUT", "PATCH"):
+                b = self.body()
+                recipe = None
+                if "recipe" in b:
+                    try:
+                        recipe = sanitize_recipe(b["recipe"])
+                    except ValueError as e:
+                        raise ApiError(400, str(e)) from e
+                folder = False
+                if "folder_id" in b:
+                    folder = b["folder_id"] or None
+                    if folder and not app.db.folder_owned(uid, folder):
+                        raise ApiError(404, "not_found")
+                title = None
+                if "title" in b:
+                    title = re.sub(r"\s+", " ", str(b["title"] or "")).strip()[:200]
+                    if not title:
+                        raise ApiError(400, "name_required")
+                if not app.db.update_recipe(uid, rid, recipe=recipe, folder_id=folder, title=title):
+                    raise ApiError(404, "not_found")
+                return self.send(200, app.db.get_recipe(uid, rid))
+            if method == "DELETE":
+                if not app.db.delete_recipe(uid, rid):
+                    raise ApiError(404, "not_found")
+                return self.send(200, {"ok": True})
+            raise ApiError(405, "method")
+
+        # ------------------------------------------------------------ deelpagina
+
+        def share_page(self, token):
+            r = app.db.shared(token) if re.fullmatch(r"[A-Za-z0-9]{4,40}", token or "") else None
+            if not r:
+                page = app.share_template
+                page = page.replace("{{title}}", "RecipAI").replace("{{description}}", "")
+                page = page.replace("{{image_meta}}", "").replace("{{url}}", html.escape(self.base_url() + "/r/" + (token or "")[:40]))
+                page = page.replace("{{json}}", "null").replace("{{noscript}}", "")
+                return self.send(404, page, "text/html; charset=utf-8", {"Cache-Control": "no-store"})
+            esc = html.escape
+            desc = (r.get("description") or "")[:300]
+            img = r.get("image") or ""
+            image_meta = ""
+            if img:
+                image_meta = (f'<meta property="og:image" content="{esc(img)}">\n'
+                              f'  <meta name="twitter:card" content="summary_large_image">')
+            data = json.dumps(r, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+            # Zonder JavaScript zie je toch het recept.
+            ns = [f"<h1>{esc(r['title'])}</h1>"]
+            for g in r.get("ingredient_groups", []):
+                if g.get("name"):
+                    ns.append(f"<h3>{esc(g['name'])}</h3>")
+                ns.append("<ul>" + "".join(f"<li>{esc(i)}</li>" for i in g["items"]) + "</ul>")
+            for g in r.get("instruction_groups", []):
+                if g.get("name"):
+                    ns.append(f"<h3>{esc(g['name'])}</h3>")
+                ns.append("<ol>" + "".join(f"<li>{esc(s)}</li>" for s in g["steps"]) + "</ol>")
+            page = app.share_template
+            page = page.replace("{{title}}", esc(r["title"]))
+            page = page.replace("{{description}}", esc(desc))
+            page = page.replace("{{image_meta}}", image_meta)
+            page = page.replace("{{url}}", esc(self.base_url() + "/r/" + token))
+            page = page.replace("{{noscript}}", "\n".join(ns))
+            page = page.replace("{{json}}", data)
+            return self.send(200, page, "text/html; charset=utf-8", {"Cache-Control": "no-cache"})
+
+        # ------------------------------------------------------------ statische bestanden (alleen lokaal)
+
+        def static(self, path):
+            rel = os.path.normpath(path.lstrip("/")).lstrip("./")
+            full = os.path.abspath(os.path.join(app.web_dir, rel))
+            if not full.startswith(app.web_dir + os.sep) or os.path.isdir(full) or not os.path.exists(full):
+                if "." in os.path.basename(path):
+                    return self.send(404, "Niet gevonden", "text/plain; charset=utf-8")
+                full = os.path.join(app.web_dir, "index.html")  # routes van de app zelf
+            ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
+            if full.endswith(".webmanifest"):
+                ctype = "application/manifest+json"
+            if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
+                ctype += "; charset=utf-8"
+            with open(full, "rb") as f:
+                data = f.read()
+            return self.send(200, data, ctype, {"Cache-Control": "no-cache"})
+
+    return Handler
+
+
+def serve(db_path, host, port, web_dir=None, registration=True):
+    app = App(db_path, web_dir, registration)
+    srv = ThreadingHTTPServer((host, port), make_handler(app))
+    srv.daemon_threads = True
+    print(f"RecipAI {VERSION} draait op http://{host}:{port} (AI: {'aan' if ai.enabled() else 'uit'})", flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass

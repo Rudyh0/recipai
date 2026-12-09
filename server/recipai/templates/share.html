@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>{{title}} · RecipAI</title>
+  <meta name="description" content="{{description}}">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="RecipAI">
+  <meta property="og:title" content="{{title}}">
+  <meta property="og:description" content="{{description}}">
+  <meta property="og:url" content="{{url}}">
+  {{image_meta}}
+  <meta name="theme-color" content="#212121">
+  <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/assets/icon-192.png">
+  <link rel="stylesheet" href="/css/app.css">
+  <script type="application/json" id="recipe-data">{{json}}</script>
+  <script type="module" src="/js/share.js"></script>
+</head>
+<body class="share-page">
+  <div id="share-root">
+    <noscript>
+      <main class="share-main"><article class="recipe">{{noscript}}</article></main>
+    </noscript>
+  </div>
+</body>
+</html>

@@ -1,0 +1,107 @@
+"""Test RecipAI op echte, opgeslagen receptpagina's uit het recipe-scrapers-project.
+
+  python3 tests/corpus/run_corpus.py PAD/NAAR/recipe-scrapers/tests/test_data [aantal] [seed]
+"""
+import difflib, glob, json, os, random, re, sys, time
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "server"))
+from recipai.extract import extract_recipe  # noqa: E402
+
+root = sys.argv[1]
+n = int(sys.argv[2]) if len(sys.argv) > 2 else 100
+seed = int(sys.argv[3]) if len(sys.argv) > 3 else 2026
+ronde = int(sys.argv[4]) if len(sys.argv) > 4 else 1  # ronde 2 = de volgende 100 sites, enz.
+
+def norm(s):
+    s = re.sub(r"\s+", " ", str(s or "")).strip().lower()
+    return re.sub(r"[^\w ]", "", s)
+
+def overlap(expected, got):
+    """Welk deel van de verwachte regels vinden we (ongeveer) terug?"""
+    if not expected: return 1.0
+    g = [norm(x) for x in got]
+    hit = 0
+    for e in expected:
+        ne = norm(e)
+        if not ne: hit += 1; continue
+        if any(ne == x or ne in x or (x and x in ne and len(x) > 0.6 * len(ne)) or difflib.SequenceMatcher(None, ne, x).ratio() > 0.85 for x in g):
+            hit += 1
+    return hit / len(expected)
+
+def words_recall(expected, got, page_words=None):
+    """Welk deel van de woorden uit de verwachte bereiding staat in onze bereiding? (en niet 3x te veel tekst)"""
+    ew = [w for w in norm(" ".join(expected)).split() if page_words is None or w in page_words]
+    gw = norm(" ".join(got)).split()
+    if not ew: return 1.0
+    if not gw or len(gw) > 3 * len(ew) + 50: return 0.0
+    gs = set(gw)
+    return sum(1 for w in ew if w in gs) / len(ew)
+
+sites = sorted(d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d)))
+random.Random(seed).shuffle(sites)
+rows, lines_out = [], []
+skip = (ronde - 1) * n
+for site in sites:
+    if len(rows) >= n: break
+    pages = sorted(glob.glob(os.path.join(root, site, "*.testhtml")))
+    if not pages: continue
+    page = pages[0]
+    exp_path = page[: -len(".testhtml")] + ".json"
+    if not os.path.exists(exp_path): continue
+    if skip:
+        skip -= 1
+        continue
+    exp = json.load(open(exp_path, encoding="utf-8"))
+    html = open(page, encoding="utf-8", errors="replace").read()
+    url = exp.get("canonical_url") or f"https://{site}/"
+    t0 = time.perf_counter()
+    try:
+        r, _, _ = extract_recipe(html, url)
+        err = ""
+    except Exception as e:  # noqa: BLE001
+        r, err = None, f"{type(e).__name__}: {e}"
+    ms = (time.perf_counter() - t0) * 1000
+    exp_ing = list(dict.fromkeys(exp.get("ingredients") or []))  # dubbele regels in het testbestand één keer
+    exp_steps = exp.get("instructions_list") or [x for x in (exp.get("instructions") or "").split("\n") if x.strip()]
+    page_words = set(norm(re.sub(r"<[^>]+>", " ", __import__("html").unescape(html))).split())
+    if r:
+        got_ing = [i for g in r["ingredient_groups"] for i in g["items"]]
+        got_steps = [s for g in r["instruction_groups"] for s in g["steps"]]
+        title_ok = difflib.SequenceMatcher(None, norm(exp.get("title")), norm(r["title"])).ratio() > 0.8 or norm(exp.get("title")) in norm(r["title"]) or norm(r["title"]) in norm(exp.get("title"))
+        # Ingrediënten: zelfde inhoud (woorden) en ongeveer hetzelfde aantal; notatie mag verschillen.
+        ew = [w for w in norm(" ".join(exp_ing)).split() if len(w) >= 3 and not w.isdigit() and w in page_words]
+        gs = set(norm(" ".join(got_ing)).split())
+        ing = (sum(1 for w in ew if w in gs) / len(ew)) if ew else 1.0
+        if exp_ing and not (0.6 <= len(got_ing) / len(exp_ing) <= 1.7):
+            ing = min(ing, 0.5)
+        # Stappen: vergelijk op de hele tekst (sites splitsen stappen verschillend)
+        st = words_recall(exp_steps, got_steps, page_words)
+        lines_out.extend(got_ing)
+    else:
+        got_ing, got_steps, title_ok, ing, st = [], [], False, 0.0, 0.0
+    # Kapotte testgevallen: staat de verwachte tekst wel op de opgeslagen pagina?
+    def on_page(lines):
+        w = [x for x in norm(" ".join(lines)).split() if len(x) >= 5]  # inhoudswoorden
+        return not w or sum(1 for x in w if x in page_words) / len(w) >= 0.5
+    steps_missing = bool(exp_steps) and not on_page(exp_steps)
+    ing_missing = bool(exp_ing) and not on_page(exp_ing)
+    note = ("stappen niet in de HTML " if steps_missing else "") + ("ingrediënten niet in de HTML" if ing_missing else "")
+    ok = bool(r) and title_ok and (ing >= 0.8 or ing_missing) and (st >= 0.6 or not exp_steps or steps_missing)
+    rows.append(dict(site=site, lang=exp.get("language", "?"), method=(r or {}).get("method", "-"), ok=ok, title_ok=title_ok,
+                     ing=round(ing, 2), steps=round(st, 2), n_exp=len(exp_ing), n_got=len(got_ing), ms=round(ms), err=err + (" [" + note.strip() + "]" if note else ""),
+                     title=(r or {}).get("title", ""), image=bool((r or {}).get("image"))))
+
+okc = sum(r["ok"] for r in rows)
+print(f"\n{okc}/{len(rows)} recepten goed uitgelezen\n")
+langs = {}
+for r in rows: langs.setdefault(r["lang"].split("-")[0], []).append(r["ok"])
+print("Per taal:", ", ".join(f"{k} {sum(v)}/{len(v)}" for k, v in sorted(langs.items(), key=lambda x: -len(x[1]))))
+meth = {}
+for r in rows: meth[r["method"]] = meth.get(r["method"], 0) + 1
+print("Methode:", meth)
+print(f"Gemiddeld {sum(r['ms'] for r in rows)/len(rows):.0f} ms per pagina, met foto: {sum(r['image'] for r in rows)}/{len(rows)}")
+print("\nNiet (helemaal) goed:")
+for r in rows:
+    if not r["ok"]:
+        print(f"  {r['site']:<28} {r['lang']:<6} {r['method']:<10} titel={'ja' if r['title_ok'] else 'NEE'} ingr={r['ing']} ({r['n_got']}/{r['n_exp']}) stappen={r['steps']} {r['err']}")
+json.dump(rows, open("/tmp/corpus_rows.json", "w"), indent=1)
+json.dump(lines_out, open("/tmp/corpus_ingredients.json", "w"), ensure_ascii=False)
