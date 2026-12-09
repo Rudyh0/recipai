@@ -9,7 +9,24 @@ import re
 import time
 from urllib.parse import quote
 
+from . import VERSION
 from .fetch import FetchError, fetch_html
+
+# Bij het archief zeggen we gewoon wie we zijn (het archief vraagt daarom; en het scheelt geweigerd worden).
+UA = f"RecipAI/{VERSION} (eigen receptenapp; https://github.com/Rudyh0/recipai)"
+
+
+def _haal(url, **kw):
+    """Eén aanvraag bij het archief. Bij 'te veel aanvragen' (429) één keer kort wachten en opnieuw."""
+    for poging in range(2):
+        try:
+            return fetch_html(url, user_agent=UA, **kw)
+        except FetchError as e:
+            if poging == 0 and e.code == "blocked_by_site" and str(getattr(e, "detail", "")) in ("429", "503"):
+                time.sleep(4)
+                continue
+            raise
+    raise FetchError("not_archived")
 
 
 def aan():
@@ -47,7 +64,7 @@ def zoek(url, timeout=12):
     (die geeft soms niets terug terwijl er wel kopieën zijn), dan de CDX-lijst met alle kopieën."""
     for variant in _varianten(url)[:2]:
         try:
-            _, tekst = fetch_html(f"{_api()}?url={quote(variant, safe='')}", soort="json", timeout=timeout)
+            _, tekst = _haal(f"{_api()}?url={quote(variant, safe='')}", soort="json", timeout=timeout)
             snap = (json.loads(tekst).get("archived_snapshots") or {}).get("closest") or {}
         except (FetchError, ValueError, AttributeError) as e:
             _fout("zoekdienst", e)
@@ -57,7 +74,7 @@ def zoek(url, timeout=12):
             return ts, variant
     for variant in _varianten(url)[:2]:
         try:
-            _, tekst = fetch_html(f"{_cdx()}?url={quote(variant, safe='')}&output=json&fl=timestamp,statuscode"
+            _, tekst = _haal(f"{_cdx()}?url={quote(variant, safe='')}&output=json&fl=timestamp,statuscode"
                                   "&filter=statuscode:200&limit=-3", soort="json", timeout=timeout)
             rijen = [r for r in json.loads(tekst or "[]")[1:] if isinstance(r, list) and r and re.fullmatch(r"\d{14}", str(r[0]))]
         except (FetchError, ValueError, TypeError) as e:
@@ -74,14 +91,13 @@ def haal(url, deadline=None):
         return max(3, min(standaard, deadline - time.time())) if deadline else standaard
     haal.fouten = []
     gevonden = zoek(url, timeout=rest(12))
-    pogingen = [gevonden] if gevonden else []
-    # Zonder antwoord van de zoekdienst: het archief zelf vragen naar de nieuwste kopie (het stuurt door).
-    pogingen.append(("2", url))
+    # Gevonden: die kopie. Anders het archief zelf vragen naar de nieuwste kopie (het stuurt door).
+    pogingen = [gevonden] if gevonden else [("2", url)]
     for ts, variant in pogingen:
         if deadline and time.time() > deadline - 3:
             break
         try:
-            eind, html = fetch_html(f"{_basis()}/web/{ts}id_/{variant}", timeout=rest(20))
+            eind, html = _haal(f"{_basis()}/web/{ts}id_/{variant}", timeout=rest(20))
         except FetchError as e:
             _fout(f"kopie {ts}", e)
             continue

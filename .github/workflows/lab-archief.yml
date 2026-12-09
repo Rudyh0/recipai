@@ -19,4 +19,5 @@ jobs:
           for u in $ADRESSEN; do
             echo "=== $u"
             python3 -m recipai lees --archief "$u" || true
+            sleep 25  # zoals een gebruiker: niet alles tegelijk (het archief remt snelle reeksen af)
           done
