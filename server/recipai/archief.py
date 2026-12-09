@@ -24,6 +24,10 @@ def _api():
     return os.environ.get("RECIPAI_ARCHIEF_API", "https://archive.org/wayback/available").rstrip("/")
 
 
+def _cdx():
+    return _basis() + "/cdx/search/cdx"
+
+
 def _varianten(url):
     """Het adres zoals gegeven, en zonder vraagteken-deel en met/zonder slash aan het eind."""
     uit = [url]
@@ -34,17 +38,33 @@ def _varianten(url):
     return uit
 
 
+def _fout(waar, e):
+    haal.fouten.append(f"{waar}: {getattr(e, 'code', '')} {getattr(e, 'detail', '') or e}".strip())
+
+
 def zoek(url, timeout=12):
-    """De tijdstempel (JJJJMMDDuummss) van de nieuwste bruikbare kopie, of None."""
+    """De tijdstempel (JJJJMMDDuummss) van de nieuwste bruikbare kopie, of None. Eerst de zoekdienst van het archief
+    (die geeft soms niets terug terwijl er wel kopieën zijn), dan de CDX-lijst met alle kopieën."""
     for variant in _varianten(url)[:2]:
         try:
             _, tekst = fetch_html(f"{_api()}?url={quote(variant, safe='')}", soort="json", timeout=timeout)
             snap = (json.loads(tekst).get("archived_snapshots") or {}).get("closest") or {}
-        except (FetchError, ValueError, AttributeError):
+        except (FetchError, ValueError, AttributeError) as e:
+            _fout("zoekdienst", e)
             continue
         ts = str(snap.get("timestamp") or "")
         if snap.get("available") and str(snap.get("status") or "200") == "200" and re.fullmatch(r"\d{14}", ts):
             return ts, variant
+    for variant in _varianten(url)[:2]:
+        try:
+            _, tekst = fetch_html(f"{_cdx()}?url={quote(variant, safe='')}&output=json&fl=timestamp,statuscode"
+                                  "&filter=statuscode:200&limit=-3", soort="json", timeout=timeout)
+            rijen = [r for r in json.loads(tekst or "[]")[1:] if isinstance(r, list) and r and re.fullmatch(r"\d{14}", str(r[0]))]
+        except (FetchError, ValueError, TypeError) as e:
+            _fout("cdx", e)
+            continue
+        if rijen:
+            return str(max(rijen)[0]), variant
     return None
 
 
@@ -52,6 +72,7 @@ def haal(url, deadline=None):
     """Haal de bewaarde pagina op. Geeft (html, tijdstempel, archief_url) of gooit FetchError("not_archived")."""
     def rest(standaard):
         return max(3, min(standaard, deadline - time.time())) if deadline else standaard
+    haal.fouten = []
     gevonden = zoek(url, timeout=rest(12))
     pogingen = [gevonden] if gevonden else []
     # Zonder antwoord van de zoekdienst: het archief zelf vragen naar de nieuwste kopie (het stuurt door).
@@ -61,7 +82,8 @@ def haal(url, deadline=None):
             break
         try:
             eind, html = fetch_html(f"{_basis()}/web/{ts}id_/{variant}", timeout=rest(20))
-        except FetchError:
+        except FetchError as e:
+            _fout(f"kopie {ts}", e)
             continue
         m = re.search(r"/web/(\d{14})", eind)
         ts = m.group(1) if m else ts
@@ -69,6 +91,9 @@ def haal(url, deadline=None):
             continue
         return html, ts, f"{_basis()}/web/{ts}/{variant}"
     raise FetchError("not_archived")
+
+
+haal.fouten = []
 
 
 def datum(ts):

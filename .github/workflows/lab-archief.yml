@@ -1,0 +1,22 @@
+name: Lab - Internet Archive
+# Leest receptadressen meteen uit het Internet Archive, precies zoals RecipAI dat doet als een site het niet binnenlaat.
+on:
+  workflow_dispatch:
+    inputs:
+      adressen:
+        description: "Receptadressen, gescheiden door spaties"
+        required: true
+jobs:
+  archief:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Uit het archief lezen
+        env:
+          ADRESSEN: ${{ inputs.adressen }}
+        run: |
+          cd server
+          for u in $ADRESSEN; do
+            echo "=== $u"
+            python3 -m recipai lees --archief "$u" || true
+          done

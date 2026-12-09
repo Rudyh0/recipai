@@ -48,6 +48,15 @@ class NepWereld:
                     else:
                         snap = {}
                     return self._stuur(200, json.dumps({"url": url, "archived_snapshots": snap}), "application/json")
+                if pad.path == "/cdx/search/cdx":
+                    url = parse_qs(pad.query).get("url", [""])[0]
+                    nep.archief_vragen.append("cdx:" + url)
+                    rijen = [["timestamp", "statuscode"]]
+                    if url.endswith("/site/alleen-cdx"):
+                        rijen += [["20240101000000", "200"], ["20250605080910", "200"]]
+                    return self._stuur(200, json.dumps(rijen), "application/json")
+                if pad.path.startswith("/web/") and pad.path.endswith("/site/alleen-cdx") and "/20250605080910id_/" in pad.path:
+                    return self._stuur(200, RECEPT, "text/html")
                 if pad.path.startswith("/web/"):
                     stukken = pad.path.split("/", 3)  # ['', 'web', '<ts>id_', '<url>']
                     doel = stukken[3] if len(stukken) > 3 else ""
@@ -143,6 +152,12 @@ class Doorsturen(unittest.TestCase):
             s, _, raw = self.call("POST", "/api/import", {"url": self.wereld.basis + "/site/koekjes", "fresh": True})
         d = json.loads(raw)
         self.assertEqual((s, d["error"], d["archief"]), (422, "blocked_by_site", False))
+
+    def test_archief_via_cdx(self):
+        # De zoekdienst zegt "geen kopie" (dat doet hij soms ten onrechte); de CDX-lijst kent er wel een.
+        html_text, ts, _ = archief.haal(self.wereld.basis + "/site/alleen-cdx")
+        self.assertEqual(ts, "20250605080910")  # de nieuwste
+        self.assertIn("Chewy Chocolate Chip", html_text)
 
     def test_archief_zonder_zoekdienst(self):
         # De zoekdienst van het archief geeft niets terug: dan het archief zelf om de nieuwste kopie vragen.

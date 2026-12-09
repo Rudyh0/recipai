@@ -236,7 +236,7 @@ def _lees(a):
             if r is None:
                 print("Archief: kopie gevonden, maar geen recept erin")
         except FetchError as e:
-            print(f"Archief: {e.code}")
+            print(f"Archief: {e.code}" + (f" ({'; '.join(archief.haal.fouten)})" if archief.haal.fouten else ""))
     if r is None:
         print("Geen recept gevonden.")
         return 1
