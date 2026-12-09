@@ -9,8 +9,8 @@ jobs:
         with: { node-version: 20 }
       - name: Omrekenen (JavaScript)
         run: node --test tests/units.test.mjs
-      - name: Uitlezen (Python 3.10, zoals Ubuntu 22.04)
-        run: cd server && python3 -m unittest tests/test_extract.py tests/test_vertaler.py
+      - name: Uitlezen, vertalen en taalmodel (Python 3.10, zoals Ubuntu 22.04)
+        run: cd server && python3 -m unittest tests/test_extract.py tests/test_vertaler.py tests/test_taalmodel.py tests/test_browserhulp.py
       - name: API end-to-end
         run: |
           python3 -m http.server 8801 --directory server/tests/fixtures --bind 127.0.0.1 &
@@ -19,6 +19,20 @@ jobs:
           cd server && RECIPAI_TEST_SITE=http://127.0.0.1:8801 python3 -m unittest tests/test_api.py
       - name: Installer (shellcheck)
         run: shellcheck install.sh
+
+  browser:
+    # De browserhulp (headless Chromium via Playwright) en de app zelf in een echte browser: verfijnde vertaling en live editor
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Playwright en Chromium
+        run: |
+          python3 -m pip install --user --only-binary ':all:' -r server/requirements-browser.txt
+          python3 -m playwright install --with-deps chromium
+      - name: Browserhulp
+        run: cd server && RECIPAI_BROWSERHULP_VERPLICHT=1 python3 -m unittest -v tests/test_browserhulp.py
+      - name: De app in een browser
+        run: cd server && RECIPAI_UI_VERPLICHT=1 python3 -m unittest -v tests/test_ui.py
 
   vertaler:
     # De eigen vertaler met echte modellen, opgehaald uit de release van RecipAI zelf (zoals de installer doet)

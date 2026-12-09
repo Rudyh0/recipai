@@ -609,3 +609,45 @@ body.share-page { overflow: auto; }
 }
 
 .set-note { margin: -6px 0 10px; line-height: 1.45; }
+
+.translated-note .refining { opacity: .75; animation: refining 1.6s ease-in-out infinite; }
+@keyframes refining { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .translated-note .refining { animation: none; } }
+
+/* ---------------------------------------------------------------- live bewerken */
+.ed-bar {
+  position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  margin: 0 0 18px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 14px;
+  background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(8px);
+}
+.ed-bar .ed-status { font-size: 0.9rem; }
+.ed-bar-spacer { flex: 1; }
+.live-edit .ed-field { border-radius: 8px; outline: 1px dashed transparent; outline-offset: 3px; cursor: text; transition: outline-color 0.15s, background 0.15s; min-width: 2ch; }
+.live-edit .ed-field:hover { outline-color: var(--border-strong); }
+.live-edit .ed-field:focus { outline: 2px solid var(--accent); background: var(--accent-soft); }
+.live-edit .ed-field:empty::before { content: attr(data-ph); color: var(--text-3); pointer-events: none; }
+.live-edit .recipe-desc.ed-field { min-height: 1.5em; }
+.ed-meta { gap: 14px; }
+.ed-meta label { display: inline-flex; align-items: center; gap: 8px; font-size: 0.92rem; }
+.ed-num { width: 76px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); font: inherit; }
+.ed-grouphead { display: flex; align-items: center; gap: 6px; margin: 18px 0 4px; }
+.ed-grouphead h3 { flex: 1; margin: 0; }
+.ed-list .ed-row { display: grid; grid-template-columns: 22px 1fr 32px; align-items: start; gap: 8px; cursor: default; padding: 8px 0; }
+.ed-list .ed-row.step { counter-increment: stap; }
+.ed-list .ed-row .ed-text { padding: 2px 4px; line-height: 1.55; overflow-wrap: anywhere; }
+.ed-list .ed-row.step .ed-text { margin: 0; }
+.ed-handle { color: var(--text-3); cursor: grab; touch-action: none; padding-top: 3px; display: grid; place-items: center; }
+.ed-handle svg { width: 18px; height: 18px; }
+.ed-row.dragging { opacity: 0.55; background: var(--hover); border-radius: 10px; }
+.ed-row.dragging .ed-handle { cursor: grabbing; }
+.ed-del { width: 30px; height: 30px; border: 0; border-radius: 8px; background: transparent; color: var(--text-3); cursor: pointer; display: grid; place-items: center; }
+.ed-del:hover { background: var(--hover); color: var(--danger); }
+.ed-del svg { width: 16px; height: 16px; }
+.ed-add { display: inline-flex; align-items: center; gap: 6px; margin: 6px 0 2px; padding: 6px 10px; border: 1px dashed var(--border-strong); border-radius: 999px; background: transparent; color: var(--text-2); font: inherit; font-size: 0.9rem; cursor: pointer; }
+.ed-add:hover { color: var(--text); border-color: var(--accent); }
+.ed-add svg { width: 15px; height: 15px; }
+.ed-add-group { margin-top: 14px; }
+.ed-notes { min-height: 2.5em; }
+.live-edit .ed-field[data-multiline="1"] { white-space: pre-wrap; }
+@media (hover: none) { .live-edit .ed-field { outline-color: var(--border); } }
+@media (max-width: 600px) { .ed-bar .ed-status { display: none; } .ed-meta { flex-direction: column; align-items: flex-start; gap: 8px; } }

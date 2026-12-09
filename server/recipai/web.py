@@ -9,6 +9,7 @@ import json
 import mimetypes
 import os
 import re
+import queue
 import secrets
 import threading
 import time
@@ -17,7 +18,7 @@ from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from . import VERSION, ai, translate
+from . import VERSION, ai, browserhulp, translate
 from .db import DB
 from .extract import extract_from_text, extract_recipe, page_text
 from .fetch import FetchError, fetch_html, normalise_url
@@ -25,9 +26,6 @@ from .model import sanitize_recipe
 
 COOKIE = "recipai_sessie"
 MAX_BODY = 1024 * 1024
-# Een pagina die de browser van de gebruiker zelf doorstuurt (bladwijzer "→ RecipAI"): mag groter zijn.
-MAX_PAGINA = 8 * 1024 * 1024
-PAGINA_GELDIG = 600  # seconden
 EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,190}\.[^@\s]{2,63}$")
 TEMPLATES = os.path.join(os.path.dirname(__file__), "templates")
 
@@ -67,11 +65,60 @@ LIMITS = {
     "import": (40, 600),
     "ai": (20, 600),
     "translate": (60, 600),
+    "browser": (30, 600),
     "share": (30, 3600),
 }
 
 
 # ----------------------------------------------------------------------------- server
+
+class Vertaaltaken:
+    """Verfijnde vertalingen (taalmodel) lopen op de achtergrond, één tegelijk. De app vraagt de stand op."""
+
+    def __init__(self, db):
+        self.db = db
+        self.taken = {}  # id -> {"status", "recipe", "t", "sleutel"}
+        self.per_sleutel = {}
+        self.lock = threading.Lock()
+        self.wachtrij = queue.Queue()
+        threading.Thread(target=self._werk, daemon=True, name="vertaaltaken").start()
+
+    def start(self, recipe, lang):
+        sleutel = json.dumps([lang, recipe], sort_keys=True, ensure_ascii=False)
+        with self.lock:
+            nu = time.time()
+            for k in [k for k, v in self.taken.items() if nu - v["t"] > 3600]:
+                self.per_sleutel.pop(self.taken[k]["sleutel"], None)
+                del self.taken[k]
+            if sleutel in self.per_sleutel and self.taken.get(self.per_sleutel[sleutel], {}).get("status") != "mislukt":
+                return self.per_sleutel[sleutel]
+            if sum(1 for v in self.taken.values() if v["status"] == "wacht") >= 20:
+                raise ApiError(429, "rate_limited")
+            taak = secrets.token_urlsafe(12)
+            self.taken[taak] = {"status": "wacht", "recipe": None, "t": nu, "sleutel": sleutel}
+            self.per_sleutel[sleutel] = taak
+        self.wachtrij.put((taak, recipe, lang))
+        return taak
+
+    def stand(self, taak):
+        with self.lock:
+            t = self.taken.get(taak)
+            return dict(t) if t else None
+
+    def _werk(self):
+        while True:
+            taak, recipe, lang = self.wachtrij.get()
+            with self.lock:
+                self.taken[taak]["status"] = "bezig"
+            try:
+                uit = {**sanitize_recipe(translate.translate_recipe(recipe, lang, self.db, kwaliteit="beste")), "method": ""}
+                status = "klaar"
+            except Exception as e:  # noqa: BLE001
+                print(f"Verfijnde vertaling mislukt: {e}", flush=True)
+                uit, status = None, "mislukt"
+            with self.lock:
+                self.taken[taak].update(status=status, recipe=uit, t=time.time())
+
 
 class App:
     def __init__(self, db_path, web_dir=None, registration=True, trust_proxy=True):
@@ -80,8 +127,7 @@ class App:
         self.registration = registration
         self.trust_proxy = trust_proxy
         self.limiter = RateLimiter()
-        self.paginas = {}  # code -> (tijd, url, html): pagina's die een browser doorstuurde, kort bewaard
-        self.paginas_lock = threading.Lock()
+        self.vertaaltaken = Vertaaltaken(self.db)
         with open(os.path.join(TEMPLATES, "share.html"), encoding="utf-8") as f:
             self.share_template = f.read()
 
@@ -214,8 +260,6 @@ def make_handler(app):
             self.__dict__.pop("_user", None)
             path = urlsplit(self.path).path
             try:
-                if path == "/api/ontvang" and method == "POST":
-                    return self.ontvang()  # formulier van een andere site (de bladwijzer): bewust zonder CSRF-kopregel
                 if path.startswith("/api/"):
                     if method != "GET":
                         self.check_csrf()
@@ -247,6 +291,7 @@ def make_handler(app):
 
             if key == ("GET", "status"):
                 return self.send(200, {"ok": True, "version": VERSION, "ai": ai.enabled(), "translate": translate.enabled(),
+                                   "translate_beste": translate.beste_beschikbaar(),
                                        "registration": app.registration})
 
             # Account
@@ -274,12 +319,14 @@ def make_handler(app):
                 return self.import_url()
             if key == ("POST", "import-text"):
                 return self.import_text()
-            if key == ("POST", "import-pagina"):
-                return self.import_pagina()
-            if key == ("POST", "import-html"):
-                return self.import_html()
             if key == ("POST", "translate"):
                 return self.translate()
+            if method == "GET" and n == 2 and parts[0] == "translate":
+                t = app.vertaaltaken.stand(parts[1])
+                if not t:
+                    raise ApiError(404, "not_found")
+                return self.send(200, {"status": t["status"], "recipe": t["recipe"], "beste": t["status"] == "klaar"}
+                                 if t["status"] == "klaar" else {"status": t["status"], "job": parts[1] if t["status"] != "mislukt" else None})
 
             # Bibliotheek
             if key == ("GET", "library"):
@@ -436,14 +483,39 @@ def make_handler(app):
                 if cached:
                     return self.send(200, {"recipe": cached, "cached": True})
             lang = "en-US,en;q=0.9" if b.get("lang") == "en" else "nl-NL,nl;q=0.9,en;q=0.8"
+            taal = "en" if b.get("lang") == "en" else "nl"
+            via_browser = False
             try:
                 final_url, text = fetch_html(url, accept_language=lang)
             except FetchError as e:
                 self.log_error("Ophalen mislukt %s: %s", url, e)
-                raise ApiError(422, e.code, {"ai": ai.enabled()}) from e
-            recipe = self.recept_uit_html(text, final_url)
+                if e.code != "blocked_by_site" or not browserhulp.beschikbaar():
+                    raise ApiError(422, e.code, {"ai": ai.enabled()}) from e
+                # De site weigert een gewone serveraanvraag: dan met een echte browser.
+                final_url, text = self.via_browser(url, taal)
+                via_browser = True
+            try:
+                recipe = self.recept_uit_html(text, final_url)
+            except ApiError as e:
+                if e.code != "no_recipe" or via_browser or not browserhulp.beschikbaar():
+                    raise
+                # Geen recept gevonden: misschien zet de site het pas met JavaScript op de pagina.
+                try:
+                    final_url, text = self.via_browser(url, taal)
+                except ApiError:
+                    raise e from None
+                recipe = self.recept_uit_html(text, final_url)
             app.db.cache_put(url, recipe)
             return self.send(200, {"recipe": recipe})
+
+        def via_browser(self, url, taal):
+            if not app.limiter.check(f"browser:{self.client_ip()}", *LIMITS["browser"]):
+                raise ApiError(429, "rate_limited")
+            try:
+                return browserhulp.open_pagina(url, taal)
+            except FetchError as e:
+                self.log_error("Ook via de browser mislukt %s: %s", url, e)
+                raise ApiError(422, e.code, {"ai": ai.enabled()}) from e
 
         def recept_uit_html(self, text, final_url):
             """Het recept uit een pagina halen (met de AI-hulp als laatste redmiddel, als die aan staat)."""
@@ -464,70 +536,6 @@ def make_handler(app):
             recipe = {**sanitize_recipe(recipe), "method": recipe.get("method", "")}
             recipe["lang"] = translate.detect_lang(recipe, meta.get("lang", ""))
             return recipe
-
-        # ------------------------------------------------------------ pagina's uit de browser van de gebruiker
-        # Sommige sites laten een server niet binnen. De bladwijzer "→ RecipAI" stuurt dan de pagina door zoals
-        # de browser van de gebruiker hem zelf al heeft geladen; RecipAI bezoekt de site in dat geval niet.
-
-        def _bewaar_pagina(self, url, html_text):
-            try:
-                url = normalise_url(url) if url else ""
-            except FetchError:
-                url = ""
-            code = secrets.token_urlsafe(18)
-            nu = time.time()
-            with app.paginas_lock:
-                for k in [k for k, v in app.paginas.items() if nu - v[0] > PAGINA_GELDIG]:
-                    del app.paginas[k]
-                while len(app.paginas) >= 30:
-                    del app.paginas[min(app.paginas, key=lambda k: app.paginas[k][0])]
-                app.paginas[code] = (nu, url, html_text)
-            return code
-
-        def ontvang(self):
-            """POST /api/ontvang: formulier van de bladwijzer (vanaf de receptsite). Bewaart de pagina even en
-            stuurt de browser door naar de app, die hem daarna uitleest."""
-            def terug(waar):
-                return self.send(303, b"", "text/plain; charset=utf-8", headers={"Location": waar, "Cache-Control": "no-store"})
-            if not app.limiter.check(f"import:{self.client_ip()}", *LIMITS["import"]):
-                return terug("/import?fout=rate_limited")
-            n = int(self.headers.get("Content-Length") or 0)
-            if n > MAX_PAGINA:
-                self.close_connection = True
-                return terug("/import?fout=too_large")
-            if "application/x-www-form-urlencoded" not in (self.headers.get("Content-Type") or ""):
-                return terug("/import?fout=no_recipe")
-            raw = self.rfile.read(n) if n else b""
-            velden = parse_qs(raw.decode("utf-8", "replace"), max_num_fields=5)
-            pagina = (velden.get("html") or [""])[0]
-            if len(pagina) < 100:
-                return terug("/import?fout=no_recipe")
-            return terug("/import?pagina=" + self._bewaar_pagina((velden.get("url") or [""])[0], pagina))
-
-        def import_pagina(self):
-            """POST /api/import-pagina {pagina}: de doorgestuurde pagina uitlezen (één keer)."""
-            self.limit("import")
-            code = str(self.body().get("pagina") or "")
-            with app.paginas_lock:
-                item = app.paginas.pop(code, None)
-            if not item or time.time() - item[0] > PAGINA_GELDIG:
-                raise ApiError(410, "page_expired")
-            _, url, html_text = item
-            return self.send(200, {"recipe": self.recept_uit_html(html_text, url)})
-
-        def import_html(self):
-            """POST /api/import-html {url, html}: hetzelfde, maar via de app zelf (als de receptsite geen formulieren
-            naar buiten toestaat, stuurt de bladwijzer de pagina met een bericht naar het RecipAI-venster)."""
-            self.limit("import")
-            b = self.body(MAX_PAGINA)
-            html_text = str(b.get("html") or "")
-            if len(html_text) < 100:
-                raise ApiError(400, "no_recipe")
-            try:
-                url = normalise_url(str(b.get("url") or "")) if b.get("url") else ""
-            except FetchError:
-                url = ""
-            return self.send(200, {"recipe": self.recept_uit_html(html_text, url)})
 
         def import_text(self):
             self.limit("import")
@@ -564,6 +572,16 @@ def make_handler(app):
                 r["lang"] = translate.detect_lang(r)
             if r["lang"] == lang:
                 return self.send(200, {"recipe": r})
+            beste = translate.beste_beschikbaar()
+            if beste:
+                # Al eerder verfijnd? Dan meteen die vertaling.
+                klaar = translate.bewaarde_vertaling(r, lang, app.db, "beste")
+                if klaar:
+                    return self.send(200, {"recipe": {**sanitize_recipe(klaar), "method": ""}, "beste": True})
+            if b.get("kwaliteit") == "beste":
+                if not beste:
+                    raise ApiError(400, "translate_disabled")
+                return self.send(202, {"job": app.vertaaltaken.start(r, lang)})
             try:
                 out = translate.translate_recipe(r, lang, app.db)
             except (translate.TranslateError, ai.AIError, ValueError) as e:

@@ -1,0 +1,3 @@
+# De browserhulp van RecipAI: headless Chromium voor sites die een gewone aanvraag weigeren.
+# De installer zet dit in /opt/recipai/venv en haalt Chromium op met 'playwright install --only-shell chromium'.
+playwright==1.63.0

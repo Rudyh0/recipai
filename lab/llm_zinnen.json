@@ -33,6 +33,7 @@
       "titel": "Easy Weeknight Lemon Chicken",
       "ingr": [
         "1 1/2 lbs skin-on, bone-in chicken thighs",
+        "2 boneless skinless chicken breasts",
         "2 tbsp unsalted butter, softened",
         "1 lemon, zested and juiced",
         "1/4 cup heavy cream",
@@ -47,9 +48,38 @@
       ]
     },
     {
+      "titel": "Classic Banana Bread",
+      "taal": "en",
+      "ingr": [
+        "3 ripe bananas, mashed",
+        "1/3 cup unsalted butter, melted",
+        "1 teaspoon baking soda",
+        "Pinch of salt",
+        "3/4 cup packed light brown sugar",
+        "1 large egg, beaten",
+        "1 teaspoon pure vanilla extract",
+        "1 1/2 cups all-purpose flour",
+        "1/2 cup chopped walnuts (optional)"
+      ],
+      "stap": [
+        "Preheat the oven to 350°F (175°C) and grease a 9x5-inch loaf pan.",
+        "In a large bowl, mash the bananas with a fork until smooth, then stir in the melted butter.",
+        "Mix in the baking soda and salt, then the sugar, beaten egg and vanilla.",
+        "Fold in the flour until just combined; do not overmix. Gently fold in the walnuts.",
+        "Pour the batter into the prepared pan and bake for 55 to 65 minutes, until a toothpick inserted in the center comes out clean.",
+        "Let cool in the pan for 10 minutes, then turn out onto a wire rack to cool completely."
+      ]
+    },
+    {
       "taal": "de",
       "titel": "Omas Rinderrouladen",
-      "ingr": ["4 Rinderrouladen (à ca. 180 g)", "2 EL mittelscharfer Senf", "4 Scheiben durchwachsener Speck", "2 Gewürzgurken, längs geviertelt", "1 Zwiebel, in Ringe geschnitten"],
+      "ingr": [
+        "4 Rinderrouladen (à ca. 180 g)",
+        "2 EL mittelscharfer Senf",
+        "4 Scheiben durchwachsener Speck",
+        "2 Gewürzgurken, längs geviertelt",
+        "1 Zwiebel, in Ringe geschnitten"
+      ],
       "stap": [
         "Die Rouladen flach klopfen, mit Senf bestreichen, salzen und pfeffern.",
         "Mit Speck, Gurke und Zwiebel belegen, aufrollen und mit Rouladennadeln feststecken.",
@@ -60,7 +90,12 @@
     {
       "taal": "fr",
       "titel": "Tarte fine aux pommes",
-      "ingr": ["1 pâte feuilletée", "4 pommes Golden", "30 g de beurre demi-sel", "2 c. à soupe de sucre roux"],
+      "ingr": [
+        "1 pâte feuilletée",
+        "4 pommes Golden",
+        "30 g de beurre demi-sel",
+        "2 c. à soupe de sucre roux"
+      ],
       "stap": [
         "Préchauffez le four à 200 °C. Déroulez la pâte sur une plaque recouverte de papier sulfurisé.",
         "Épluchez les pommes, épépinez-les et coupez-les en fines lamelles.",
@@ -71,7 +106,13 @@
     {
       "taal": "es",
       "titel": "Tortilla de patatas",
-      "ingr": ["6 huevos", "500 g de patatas", "1 cebolla", "Aceite de oliva virgen extra", "Sal"],
+      "ingr": [
+        "6 huevos",
+        "500 g de patatas",
+        "1 cebolla",
+        "Aceite de oliva virgen extra",
+        "Sal"
+      ],
       "stap": [
         "Pela las patatas y córtalas en láminas finas. Pica la cebolla.",
         "Pocha las patatas y la cebolla a fuego lento en abundante aceite durante unos 20 minutos.",
@@ -82,7 +123,13 @@
     {
       "taal": "it",
       "titel": "Risotto ai funghi porcini",
-      "ingr": ["320 g di riso Carnaroli", "30 g di funghi porcini secchi", "1 litro di brodo vegetale", "50 g di parmigiano grattugiato", "q.b. di sale"],
+      "ingr": [
+        "320 g di riso Carnaroli",
+        "30 g di funghi porcini secchi",
+        "1 litro di brodo vegetale",
+        "50 g di parmigiano grattugiato",
+        "q.b. di sale"
+      ],
       "stap": [
         "Mettete in ammollo i funghi in acqua tiepida per 20 minuti, poi strizzateli.",
         "Tostate il riso in una casseruola con un filo d'olio, poi sfumate con il vino bianco.",

@@ -2,13 +2,13 @@
 
 Plak de link van een recept en krijg alleen het recept. Geen lange inleiding, geen reclame, en in de maten die jij gebruikt.
 
-- **Werkt met vrijwel elke receptensite**, in elke taal. RecipAI leest de receptgegevens die sites zelf meesturen (JSON-LD en microdata), de JSON van moderne app-sites, en anders de pagina zelf (kopjes als "Ingrediënten", "Zutaten", "Hozzávalók", "材料", ...).
+- **Werkt met vrijwel elke receptensite**, in elke taal. RecipAI leest de receptgegevens die sites zelf meesturen (JSON-LD en microdata), de JSON van moderne app-sites, en anders de pagina zelf (kopjes als "Ingrediënten", "Zutaten", "Hozzávalók", "材料", ...). Sites die een gewone aanvraag weigeren of het recept pas met JavaScript tonen, opent de server zelf in een eigen headless browser (de *browserhulp*), zonder dat jij iets hoeft te doen.
 - **Maten omrekenen** met één schakelaar: metrisch (g, ml, °C, cm) of Amerikaans (cups, oz, °F, inch). Cups bloem worden grammen, niet milliliters: RecipAI kent het gewicht per cup van de gangbare ingrediënten. Temperaturen en vormmaten in de bereiding worden ook omgerekend.
 - **Porties aanpassen**, ingrediënten en stappen afvinken, en het scherm aan laten tijdens het koken.
 - **Opslaan in je eigen account**, met mapjes in de zijbalk. Recepten sleep je naar een map.
 - **Delen** met een link: de ontvanger ziet meteen het recept, zonder account. WhatsApp en dergelijke tonen een voorvertoning met foto.
-- **Zelf recepten schrijven**, en geïmporteerde recepten bewerken.
-- **Automatisch vertalen, met een eigen vertaler**: een Engels, Frans, Pools of Hongaars recept staat meteen in het Nederlands, met een knop "Toon origineel". De vertaler draait op je eigen server: geen DeepL, Google of AI van anderen, er gaat niets naar buiten. Hoeveelheden en maten gaan niet door de vertaler, zodat omrekenen blijft werken. Zie [De eigen vertaler](#de-eigen-vertaler).
+- **Zelf recepten schrijven**, en elk recept **live bewerken**: het recept ziet eruit zoals altijd, maar je klikt op een tekst en past hem aan. Een vertaling verbeteren, een ingrediënt toevoegen (Enter), een regel weghalen, stappen verslepen, hoeveelheden of porties aanpassen. Je bewerkt de maten zoals je ze ziet (metrisch of US); wat je niet aanraakt blijft precies zoals het was.
+- **Automatisch vertalen, met een eigen vertaler**: een Engels, Frans, Pools of Hongaars recept staat meteen in het Nederlands, met een knop "Toon origineel". Met genoeg geheugen verfijnt daarna een eigen taalmodel de vertaling: dat vertaalt het hele recept in één keer en snapt de context ("skinless chicken" wordt "kip zonder vel", "shape into logs" wordt "vorm er langwerpige rolletjes van"). Alles draait op je eigen server: geen DeepL, Google of AI van anderen, er gaat niets naar buiten. Hoeveelheden en maten gaan niet door de vertaler, zodat omrekenen blijft werken. Zie [De eigen vertaler](#de-eigen-vertaler).
 - Nederlands en Engels, donker en licht thema, werkt op telefoon en computer. Op Android kun je RecipAI installeren en recepten er vanuit je browser naartoe *delen*.
 - Geen link? Plak de tekst van een recept.
 - Optioneel: **AI-hulp** voor de zeldzame pagina's zonder herkenbaar recept (Claude, OpenAI of een eigen model via Ollama). Standaard uit; RecipAI heeft het niet nodig.
@@ -28,6 +28,8 @@ De installer vraagt naar het domein (bijvoorbeeld `recipai.rudymedia.nl`), of he
 - nginx en HTTPS (Let's Encrypt, of een eigen certificaat achter Cloudflare in de modus **Full**);
 - de website in `/var/www/recipai` en de server in `/opt/recipai` (Python 3 uit Ubuntu; alleen de vertaler krijgt een eigen omgeving in `/opt/recipai/venv` met `ctranslate2` en `sentencepiece`);
 - de taalmodellen van de vertaler in `/var/lib/recipai/modellen`, opgehaald uit de release van RecipAI zelf en gecontroleerd met een SHA-256;
+- met 16 GB geheugen of meer: het taalmodel voor de beste vertaling (llama.cpp met Gemma 3 12B, ±7,3 GB) in `/opt/recipai/taalmodel`, als eigen dienst `recipai-taalmodel` onder een eigen gebruiker, alleen op `127.0.0.1` en met een sleutel;
+- de browserhulp: Chromium (via Playwright) in `/opt/recipai/browsers`, als eigen dienst `recipai-browser` onder een eigen gebruiker. Die mag alleen naar publieke adressen (poort 80 en 443), nooit naar het eigen netwerk;
 - de server draait als eigen systeemgebruiker op `127.0.0.1`, afgeschermd met systemd;
 - elke nacht een back-up van de database (14 dagen bewaard);
 - als je wilt: elke 10 minuten de nieuwste versie van GitHub. Wat op `main` staat, staat dus binnen 10 minuten live. Een versie met een fout in de server-code wordt niet neergezet.
@@ -41,7 +43,7 @@ curl -fsSL https://raw.githubusercontent.com/Rudyh0/recipai/main/install.sh | su
   --domein recipai.rudymedia.nl --cloudflare ja --registratie ja --ai uit --ja
 ```
 
-Zonder vertaler: `--vertalen nee`. De kwaliteit kiest de installer zelf op basis van het geheugen; zelf kiezen kan met `--vertaler-kwaliteit hoog` (vloeiender, ±0,8 GB geheugen) of `snel` (±0,4 GB).
+Zonder vertaler: `--vertalen nee`. De kwaliteit kiest de installer zelf op basis van het geheugen; zelf kiezen kan met `--vertaler-kwaliteit beste` (met het taalmodel), `hoog` (vloeiender, ±0,8 GB geheugen) of `snel` (±0,4 GB). Het taalmodel kiest de installer ook zelf (`--taalmodel auto`): Gemma 3 12B vanaf 16 GB geheugen en 4 processorkernen. Op een kleinere server kan `--taalmodel gemma-3-4b` (±2,5 GB, vanaf 8 GB geheugen); dat is sneller maar maakt vaker fouten, daarom gebeurt het alleen als je erom vraagt. Uitzetten: `--taalmodel uit`. Zonder browserhulp: `--browserhulp nee`.
 
 Met AI-hulp via Claude: `--ai anthropic --ai-sleutel sk-ant-...`. Met Ollama op dezelfde server: `--ai openai --ai-url http://127.0.0.1:11434/v1 --ai-model llama3.1`.
 
@@ -66,6 +68,9 @@ sudo recipai logboek                       # meekijken in het logboek
 sudo recipai vertaler                      # welke taalmodellen er zijn
 sudo recipai vertaler haal alles           # alle talen alvast ophalen (anders gebeurt dat zodra nodig)
 sudo recipai vertaal "Faites fondre le beurre."   # de vertaler proberen
+sudo recipai vertaal --beste "Pat the chicken dry."  # het taalmodel proberen
+sudo recipai taalmodel                     # hoe het taalmodel ervoor staat
+sudo recipai lees https://...              # een receptpagina uitlezen zoals de app (zo nodig via de browserhulp)
 sudo recipai-update                        # nu meteen bijwerken
 ```
 
@@ -79,6 +84,7 @@ Verwijderen: `curl -fsSL https://raw.githubusercontent.com/Rudyh0/recipai/main/i
 web/                 de website (geen build-stap: gewone HTML, CSS en JavaScript-modules)
   js/app.js          de app: zijbalk, mapjes, slepen, inloggen, delen, editor, instellingen
   js/render.js       een recept tonen (ook gebruikt door de deelpagina)
+  js/editor.js       live bewerken: het recept zelf is de editor
   js/units.js        maten lezen, omrekenen en netjes tonen
   js/i18n.js         Nederlands en Engels
 server/recipai/      de server (alleen de standaardbibliotheek van Python)
@@ -87,6 +93,9 @@ server/recipai/      de server (alleen de standaardbibliotheek van Python)
   ai.py              optionele AI-hulp
   translate.py       taal herkennen en een recept vertalen (hoeveelheden blijven buiten de vertaler), met cache
   vertaler.py        de eigen vertaler: modellen kiezen, laden, ophalen uit de release
+  taalmodel.py       de beste laag: het hele recept met context vertalen via llama.cpp, met controle per regel
+  taalmodel.json     welke llama-server en welke modellen, met SHA-256 (vastgepind)
+  browserhulp.py     headless Chromium voor lastige sites, achter een eigen poortwachter (alleen publieke adressen)
   keukentaal.py      keukentermen, beschermcodes en Nederlandse correcties
   db.py              SQLite: accounts, sessies, mapjes, recepten, gedeelde links
   web.py             de JSON-API en de deelpagina's (/r/<code>)
@@ -106,6 +115,16 @@ RecipAI vertaalt met [OPUS-MT](https://github.com/Helsinki-NLP/Opus-MT)-modellen
 
 De modellen staan in de release [`vertaalmodellen-v1`](https://github.com/Rudyh0/recipai/releases/tag/vertaalmodellen-v1) van deze repo (gebouwd met de workflow *Lab - vertaalmodellen*). Een andere plek kan met `RECIPAI_MODELLEN_URL`.
 
+### De beste vertaling: een eigen taalmodel
+
+De vertaler hierboven werkt per zin en blijft daardoor soms letterlijk. Daarom is er een tweede laag: een open taalmodel ([Gemma 3](https://ai.google.dev/gemma) via [llama.cpp](https://github.com/ggml-org/llama.cpp)) dat het hele recept in één keer vertaalt, als een Nederlandse kookboekredacteur.
+
+- **Eerst snel, dan beter:** je ziet de snelle vertaling meteen; op de achtergrond vertaalt het taalmodel het hele recept ("· wordt verfijnd…") en daarna verschijnt de betere versie. Sla je het recept intussen op, dan wordt ook de opgeslagen versie bijgewerkt. Lange recepten gaan in stukken, met de titel als context.
+- **Maten blijven heel:** maten, temperaturen en afmetingen gaan als code naar het model (`{A}`), zodat het niets kan omrekenen. Per regel wordt gecontroleerd of alle getallen en codes er precies zo in staan, of er geen Engels is blijven staan en of er niets herhaald of weggelaten is. Een regel die niet klopt houdt de snelle vertaling.
+- **Getest:** in het lab (zie `lab/llamacpp_proef.py`) kwamen bij Gemma 3 12B 82 en bij 4B 83 van de 86 regels van zeven recepten in vijf talen door de controle. Qwen, EuroLLM en Gemma 2 schreven slechter Nederlands of rekenden maten om ondanks de instructie. Het kleine model verzint vaker iets (een tortilla met varkensvlees), daarom kiest de installer het alleen als je erom vraagt. Een recept duurt met het grote model op 4 processorkernen 1,5 tot 5 minuten.
+- **Eigen release:** llama-server (Linux x64 en arm64) en de modellen staan in de release [`taalmodel-v1`](https://github.com/Rudyh0/recipai/releases/tag/taalmodel-v1), in stukken onder 2 GB; `server/recipai/taalmodel.json` pint de SHA-256 van elk stuk vast. Een onderbroken download gaat verder waar hij was. Gemma valt onder de [Gemma Terms of Use](https://ai.google.dev/gemma/terms) (zie `GEMMA-TERMS.txt` in de release), llama.cpp onder MIT.
+- **Rustig voor de andere apps:** de dienst draait met lage prioriteit (Nice, CPUWeight), met een geheugenlimiet en één kern vrij.
+
 Beveiliging in het kort: wachtwoorden met scrypt, sessies in een HttpOnly-cookie, bescherming tegen CSRF, snelheidslimieten op inloggen en uitlezen, een strenge Content-Security-Policy, en de server kan geen adressen in het eigen netwerk ophalen (ook niet via doorverwijzingen).
 
 ## Lokaal draaien en testen
@@ -120,7 +139,10 @@ Tests:
 
 ```bash
 node --test tests/units.test.mjs                 # omrekenen van maten
-cd server && python3 -m unittest tests/test_extract.py tests/test_vertaler.py   # uitlezen en de vertaler
+cd server && python3 -m unittest tests/test_extract.py tests/test_vertaler.py tests/test_taalmodel.py tests/test_browserhulp.py
+# de app in een echte browser (Playwright + Chromium): verfijnde vertaling en live editor
+python3 -m pip install -r requirements-browser.txt && python3 -m playwright install chromium
+python3 -m unittest tests/test_ui.py
 # met echte modellen:
 python3 -m pip install -r requirements-vertaler.txt
 RECIPAI_MODELLEN=/tmp/modellen python3 -m recipai modellen --haal en-nl gmw-gmw-big de-en fr-en
