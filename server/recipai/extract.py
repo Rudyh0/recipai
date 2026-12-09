@@ -58,7 +58,7 @@ class Node:
     def text(self, sep=" "):
         out = []
         _collect_text(self, out, "\x1f" if sep == "\n" else sep)
-        raw = "".join(out).replace("\r", " ").replace("\n", " ")
+        raw = _GRENS.sub(" ", "".join(out)).replace("\x1e", "").replace("\r", " ").replace("\n", " ")
         if sep == "\n":
             return clean(raw.replace("\x1f", "\n"))
         return clean_line(raw)
@@ -67,18 +67,26 @@ class Node:
         return (self.get("class") + " " + self.get("id")).lower()
 
 
+_GRENS = re.compile(r"(?<=\w)\x1e+(?=\w)")
+
+
 def _collect_text(node, out, sep):
+    vorig_element = False
     for c in node.children:
         if isinstance(c, str):
             out.append(c)
+            vorig_element = False
         elif c.tag in SKIP_TEXT:
             continue
         else:
+            if vorig_element:
+                out.append("\x1e")  # grens tussen twee elementen: wordt een spatie als er aan beide kanten tekst staat
             if c.tag in BLOCK:
                 out.append(sep)
             _collect_text(c, out, sep)
             if c.tag in BLOCK:
                 out.append(sep)
+            vorig_element = True
 
 
 class TreeBuilder(HTMLParser):
@@ -467,6 +475,34 @@ def recipe_from_schema(obj, base_url, method):
     return r
 
 
+_NEXT_F = re.compile(r"self\.__next_f\.push\((\[.*\])\)\s*;?\s*$", re.S)
+
+
+def _jsonld_in_flight(root):
+    """Next.js (app router) stuurt de pagina als 'flight'-stroom in scripts mee; daar zit de JSON-LD soms
+    alleen als tekst in ({"@context": "https://schema.org", "@type": "Recipe", ...})."""
+    stroom = []
+    for n in root.iter():
+        if n.tag == "script" and not n.get("src"):
+            raw = "".join(c for c in n.children if isinstance(c, str))
+            m = _NEXT_F.search(raw.strip()) if "__next_f" in raw else None
+            if m:
+                try:
+                    stroom.extend(x for x in json.loads(m.group(1)) if isinstance(x, str))
+                except ValueError:
+                    continue
+    tekst = "".join(stroom)
+    uit = []
+    dec = json.JSONDecoder(strict=False)
+    for m in re.finditer(r'\{"@context"\s*:\s*"https?://schema\.org', tekst):
+        try:
+            obj, _ = dec.raw_decode(tekst, m.start())
+        except ValueError:
+            continue
+        uit.append(obj)
+    return uit
+
+
 def from_jsonld(root, base_url):
     found = []
     for n in root.iter():
@@ -475,9 +511,20 @@ def from_jsonld(root, base_url):
             data = _loads_lenient(raw)
             if data is not None:
                 _find_recipes(data, found)
+    if not found:
+        for data in _jsonld_in_flight(root):
+            _find_recipes(data, found)
+    alle = [recipe_from_schema(obj, base_url, "jsonld") for obj in found]
+    volledig = [r for r in alle if count_ingredients(r) >= 2 and count_steps(r) >= 1]
+    if len(volledig) >= 2:
+        # Meer recepten op één pagina: het recept waar de pagina over gaat (titel of adres), en anders het eerste.
+        meta = page_meta(root)
+        pagina = _words(" ".join([meta.get("og:title", ""), meta.get("title", ""), re.sub(r"[-_/]", " ", base_url or "")]))
+        passend = [r for r in volledig if _words(r.get("title", "")) and
+                   len(_words(r["title"]) & pagina) >= 0.6 * len(_words(r["title"]))]
+        return passend[0] if len(passend) == 1 else volledig[0]
     best = None
-    for obj in found:
-        r = recipe_from_schema(obj, base_url, "jsonld")
+    for r in alle:
         if best is None or (count_ingredients(r), count_steps(r)) > (count_ingredients(best), count_steps(best)):
             best = r
     return best
@@ -613,6 +660,8 @@ def _list_items(lst):
             t = c.text()
             if t:
                 items.append(t)
+        elif isinstance(c, Node) and c.tag in ("ul", "ol"):
+            items.extend(_list_items(c))  # een lijst direct in een lijst (slordige HTML): de regels horen erbij
     return items
 
 
@@ -670,7 +719,7 @@ def _row_text(n):
             if isinstance(c, str):
                 if c.strip():
                     parts.append(c.strip())
-            elif c.tag not in SKIP_TEXT and c.tag not in ("input", "img", "svg"):
+            elif c.tag not in SKIP_TEXT and c.tag not in ("input", "img", "svg", "form", "button", "select"):
                 walk(c)
         # Hoeveelheid met de eenheid in een data-attribuut (sites met een eenhedenknop)
         if own and re.fullmatch(r"[\d.,/½¼¾⅓⅔⅛ ]+", own):
@@ -679,32 +728,93 @@ def _row_text(n):
                 parts.append(unit)
 
     walk(n)
-    return clean_line(" ".join(parts))
+    t = clean_line(" ".join(parts))
+    return re.sub(r"\s+([,.;:)])", r"\1", re.sub(r"\(\s+", "(", t))
 
 
-def _row_ingredients(root):
-    """Ingrediënten als losse rijen (div's met een vinkje, of herhaalde blokken met 'ingredient' in de klasse)."""
-    best = []
-    seen = set()
+def _row_ingredient_groups(root):
+    """Ingrediënten als losse rijen (div's met een vinkje, of herhaalde blokken met 'ingredient' in de klasse).
+    Staan er meer van zulke blokken naast elkaar, elk met een eigen kopje ("Voor het deeg", "Voor de crème"),
+    dan worden dat groepen."""
+    blokken = []
     for parent in root.iter():
         kids = [c for c in parent.children if isinstance(c, Node)]
-        if len(kids) < 3 or id(parent) in seen:
+        if not kids:
             continue
-        rows = []
+        rows, vinkjes = [], 0
         for c in kids:
+            if c.tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
+                continue  # een kopje in het blok is geen ingrediënt
             has_box = any(x.tag == "input" and x.get("type").lower() == "checkbox" for x in c.iter())
             cls = c.get("class").lower()
             inner = any("ingredient" in x.get("class").lower() for x in c.iter() if x is not c)
-            if any(x.tag in ("select", "button", "form") for x in c.iter()):
-                continue
+            if any(x.tag in ("select", "button", "form") for x in c.iter()) and "ingredient" not in cls:
+                continue  # bediening (porties, eenheden), tenzij het een ingrediënt met een winkelknopje is
             if has_box or ("ingredient" in cls and "ingredients" not in cls.split()[:1]) or (inner and c.tag in ("div", "p", "span")):
                 t = _row_text(c)
                 if 0 < len(t) <= 140:
                     rows.append(t)
-        if len(rows) >= 3 and len(rows) >= 0.6 * len(kids) and len(rows) > len(best):
-            best = rows
-            seen.add(id(parent))
-    return best
+                    vinkjes += has_box
+        if rows and len(rows) >= 0.6 * len(kids):
+            blokken.append((parent, rows, vinkjes))
+    hoofd = max((b for b in blokken if len(b[1]) >= 3 and len(b[0].children) >= 3), key=lambda b: len(b[1]), default=None)
+    if hoofd is None:
+        return []
+
+    def voorouder(n, k):
+        for _ in range(k):
+            n = n.parent if n is not None and n.parent is not None else n
+        return n
+
+    familie = [hoofd]
+    hoofd_id = {id(hoofd[0])}
+    # Alleen losse blokken naast het hoofdblok: niet de onderdelen van een rij (hoeveelheid, naam) en niet een omhulsel
+    los = [b for b in blokken if b[0] is not hoofd[0] and not _inside(b[0], hoofd_id) and not _inside(hoofd[0], {id(b[0])})]
+    los = [b for b in los if not any(_inside(b[0], {id(c[0])}) for c in los if c is not b)]
+    for k in (2, 3):
+        anc = voorouder(hoofd[0], k)
+        verwant = [b for b in los if _inside(b[0], {id(anc)}, levels=k + 1) and (b[2] or len(b[1]) >= 2)]
+        if verwant:
+            familie = sorted([hoofd] + verwant, key=lambda b: _volgorde(b[0]))
+            break
+    groepen = []
+    for parent, rows, _ in familie:
+        groepen.append({"name": _blok_kopje(parent), "items": rows})
+    return groepen
+
+
+def _volgorde(n):
+    """Plek van een element in de pagina (om groepen in leesvolgorde te zetten)."""
+    pad = []
+    while n is not None and n.parent is not None:
+        sibs = [c for c in n.parent.children if isinstance(c, Node)]
+        pad.append(next((k for k, c in enumerate(sibs) if c is n), 0))
+        n = n.parent
+    return pad[::-1]
+
+
+def _blok_kopje(parent):
+    """Het korte kopje vlak voor een blok rijen (in het blok zelf of een niveau hoger)."""
+    n = parent
+    for _ in range(2):
+        if n is None or n.parent is None:
+            break
+        sibs = [c for c in n.parent.children if isinstance(c, Node)]
+        i = next((k for k, c in enumerate(sibs) if c is n), 0)
+        for c in reversed(sibs[:i]):
+            t = c.text()
+            if c.tag in ("h1", "h2", "h3", "h4", "h5", "h6", "strong", "b", "p", "div", "span", "label") and 0 < len(t) <= 60:
+                if ING_RE.search(t) and len(t) < 25:
+                    return ""
+                return t.rstrip(":").strip()
+            if t:
+                break
+        n = n.parent
+    return ""
+
+
+def _row_ingredients(root):
+    return [x for g in _row_ingredient_groups(root) for x in g["items"]]
 
 
 def _list_with_subgroups(first):
@@ -760,6 +870,10 @@ def _ingredient_like(items):
     return 1 <= len(items) <= 60 and sum(len(i) for i in items) / len(items) <= 70
 
 
+_SERVEER = re.compile(r"^(?:to\s+)?serve\s+(?:with|on the side)|^for serving|^serveer met|^om te serveren|^zum servieren"
+                     r"|^pour servir|^para servir|^per servire", re.I)
+
+
 def _cluster(nodes, index, first):
     """De gekozen lijst plus aangrenzende ingrediëntlijstjes met korte tussenkopjes
     (bijv. "Voor de saus", of per afdeling: "Groente", "Voorraadkast", "Zuivel")."""
@@ -790,9 +904,9 @@ def _cluster(nodes, index, first):
     while j >= 0 and steps < 60:
         n = nodes[j]
         j -= 1
-        steps += 1
         if _inside(n, taken) or n.tag in ("li", "tr", "td") or in_list(n):
-            continue
+            continue  # binnen een lijst: telt niet mee als afstand
+        steps += 1
         if n.tag in ("ul", "ol", "table"):
             if any(x.tag in ("ul", "ol") for x in n.iter() if x is not n):
                 break
@@ -818,22 +932,40 @@ def _cluster(nodes, index, first):
         break
     # Vooruit
     pending = ""
+    serveer = False
     j = index[id(first)] + 1
     steps = 0
     while j < len(nodes) and steps < 60:
         n = nodes[j]
         j += 1
-        steps += 1
         if _inside(n, taken) or n.tag in ("li", "tr", "td"):
-            continue
+            continue  # binnen een lijst: telt niet mee als afstand
+        steps += 1
         if re.search(r"equip|ustensil|utensil|material|tool|gerei|ger[äa]t", n.classes()):
             break
         if n.tag in ("ul", "ol", "table"):
             if any(x.tag in ("ul", "ol") for x in n.iter() if x is not n):
                 continue
             items = _list_items(n)
+            if sum(1 for x in items if re.match(r"^[^:]{2,30}:\s*\S", x)) >= len(items) / 2:
+                break  # "Bereidingstijd: 20 min, Porties: 4" is informatie, geen ingrediënten
+            vorige = [x for g in main + after for x in g["items"]]
+            woorden = _words(" ".join(items))
+            if not pending and woorden and len(woorden & _words(" ".join(vorige))) >= 0.7 * len(woorden):
+                taken.add(id(n))  # dezelfde ingrediënten in andere eenheden (metrisch/imperial/cups), zonder eigen kopje
+                steps = 0
+                continue
+            aansluitend = (not pending and steps <= 2 and _ingredient_like(items)
+                           and sum(1 for x in items if _DIGIT.search(x)) >= 0.5 * len(items))
+            if aansluitend:
+                (after or main)[-1]["items"].extend(items)  # een lijst die zonder kopje direct doorloopt
+                taken.add(id(n))
+                steps = 0
+                continue
             if not _ingredient_like(items) or not pending:
                 break
+            if serveer and sum(1 for x in items if _DIGIT.search(x)) < 0.5 * len(items):
+                break  # "Serveer met: rijst, naan" zijn suggesties; met hoeveelheden horen ze bij het recept
             after.append({"name": pending, "items": items})
             taken.add(id(n))
             pending = ""
@@ -846,6 +978,10 @@ def _cluster(nodes, index, first):
             continue
         if heading_ok(t) and not pending:
             pending = t.rstrip(":").strip()
+            serveer = False
+            continue
+        if not pending and len(t) <= 40 and _SERVEER.search(t):
+            pending, serveer = t.rstrip(":").strip(), True
             continue
         break
     groups = before + main + after
@@ -968,7 +1104,7 @@ def from_heuristics(root, base_url, meta):
                     break
                 if h.tag in HEADING_TAGS:
                     t = h.text()
-                    if 0 < len(t) < 50 and heading_re.search(t):
+                    if 0 < len(t) < 80 and heading_re.search(t):
                         score += 8
                         break
                     if h.tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
@@ -1009,11 +1145,15 @@ def from_heuristics(root, base_url, meta):
                         ing_groups.append({"name": t.rstrip(":").strip(), "items": extra})
                         ingredients += extra
                     break
-    rows = _row_ingredients(root)
+    rij_groepen = _row_ingredient_groups(root)
+    rows = [x for g in rij_groepen for x in g["items"]]
     if rows:
         dr = lambda xs: sum(1 for x in xs if re.search(r"[\d½¼¾⅓⅔⅛]", x)) / len(xs) if xs else 0  # noqa: E731
         if not ingredients or not by_heading or (len(rows) >= 0.7 * len(ingredients) and dr(rows) > dr(ingredients) + 0.3):
-            ing_groups = split_ingredients(rows) or [{"name": "", "items": rows}]
+            if len(rij_groepen) > 1:
+                ing_groups = rij_groepen
+            else:
+                ing_groups = split_ingredients(rows) or [{"name": "", "items": rows}]
             ingredients = [i for g in ing_groups for i in g["items"]]
     steps = _list_items(step_list) if step_list is not None else []
     step_groups = []
@@ -1025,24 +1165,51 @@ def from_heuristics(root, base_url, meta):
             step_groups = [{"name": naam, "steps": steps}] + verder
             steps = [x for g in step_groups for x in g["steps"]]
 
-    # Geen lijst met stappen? Pak de alinea's onder het kopje "Bereiding".
+    # Geen lijst met stappen gevonden? Pak wat onder het kopje "Bereiding" staat: lijsten (met tussenkopjes
+    # als "Saus" of "Afwerking"), of anders de alinea's.
     if ingredients and not steps:
         start_at = index[id(ing_list)] if ing_list is not None else 0
         for i, n in enumerate(nodes):
             if i < start_at:
                 continue
             nt = n.text() if n.tag in HEADING_TAGS else ""
-            if nt and (len(nt) < 60 if n.tag not in ("div", "span") else len(nt) < 30) and STEP_RE.search(nt):
+            if nt and (len(nt) < 80 if n.tag not in ("div", "span") else len(nt) < 30) and STEP_RE.search(nt):
                 level = int(n.tag[1]) if re.fullmatch(r"h[1-6]", n.tag) else 2
-                for m in nodes[i + 1:i + 400]:
-                    if re.fullmatch(r"h[1-6]", m.tag) and int(m.tag[1]) <= level and steps:
+                groepen, losse, genomen = [], [], set()
+                for m in nodes[i + 1:i + 600]:
+                    gevonden = groepen or losse
+                    if re.fullmatch(r"h[1-6]", m.tag) and int(m.tag[1]) <= level and gevonden:
                         break
-                    if m.tag == "p":
+                    if gevonden and m.tag in HEADING_TAGS and len(m.text()) < 60 and (OTHER_RE.search(m.text()) or JUNK_RE.search(m.text())):
+                        break  # "Tips", "Bewaren", "Delen"
+                    if genomen and _inside(m, genomen):
+                        continue
+                    if m.tag in ("ul", "ol"):
+                        its = _list_items(m)
+                        info = sum(1 for x in its if re.match(r"^[^:]{2,30}:\s*\S.{0,30}$", x)) >= len(its) / 2  # "Bereidingstijd: 30 min"
+                        if (its and not info and not any(x.tag in ("ul", "ol") for x in m.iter() if x is not m)
+                                and sum(map(len, its)) / len(its) >= 20 and not set(its) <= set(ingredients)
+                                and not re.search(r"menu|nav|footer|social|share|comment|review|related", m.classes())):
+                            head = _nearest_heading(nodes, index[id(m)])
+                            naam = head.rstrip(":").strip() if head and len(head) < 60 and not STEP_RE.search(head) and not ING_RE.search(head) else ""
+                            groepen.append({"name": naam, "steps": its})
+                        genomen.add(id(m))
+                        continue
+                    if m.tag == "p" and not _inside(m, genomen):
                         t = m.text()
+                        vet = [c for c in m.children if not isinstance(c, str) or c.strip()]
+                        if len(vet) == 1 and not isinstance(vet[0], str) and vet[0].tag in ("strong", "b"):
+                            continue  # een vetgedrukt tussenkopje, geen stap
                         if len(t) > 25 or (len(t) > 8 and re.match(r"^\d{1,2}\s*[-.)–:]\s*\S", t)):
-                            steps.append(t)
-                    if len(steps) >= 30:
+                            losse.append(t)
+                    if sum(len(g["steps"]) for g in groepen) + len(losse) >= 60:
                         break
+                tekst_lijsten = sum(len(x) for g in groepen for x in g["steps"])
+                if groepen and tekst_lijsten >= sum(map(len, losse)):
+                    step_groups = groepen
+                    steps = [x for g in groepen for x in g["steps"]]
+                elif losse:
+                    steps = losse[:30]
                 if steps:
                     break
 
@@ -1368,7 +1535,9 @@ def _richer(heur, r):
     b = [i for g in heur.get("ingredient_groups", []) for i in g["items"]]
     if not a or not b or abs(len(a) - len(b)) > max(1, len(a) // 10):
         return False
-    wa, wb = _words(" ".join(a)), _words(" ".join(b))
+    def stam(ws):  # enkelvoud/meervoud en getallen maken niet uit ("2 stalk" tegen "2 stalks (30 g)")
+        return {re.sub(r"e$", "", re.sub(r"s$", "", w)) if len(w) > 3 else w for w in ws}
+    wa, wb = stam(_words(" ".join(a))), stam(_words(" ".join(b)))
     if not wa or len(wa & wb) < 0.9 * len(wa):
         return False
     return sum(len(x) for x in b) > 1.15 * sum(len(x) for x in a)
@@ -1421,16 +1590,66 @@ def _text_fallback(root):
     if step_i is None:
         return None
     ingredients = [x for x in lines[ing_i + 1:step_i] if len(x) < 160]
-    steps = []
-    for x in lines[step_i + 1:step_i + 60]:
-        if len(x) < 25 and steps:
+    groepen = [{"name": "", "steps": []}]
+    genummerd = False
+    for x in lines[step_i + 1:step_i + 80]:
+        nummer = re.match(r"^\d{1,2}\s*[.)、:]\s*\S", x)
+        genummerd = genummerd or bool(nummer)
+        al_stappen = any(g["steps"] for g in groepen)
+        if x.endswith(":") and len(x) <= 30 and not nummer and not STEP_RE.search(x) and not ING_RE.search(x):
+            groepen.append({"name": x.rstrip(":").strip(), "steps": []})  # tussenkopje ("Deeg:", "Vulling:")
+            continue
+        if len(x) < 25 and al_stappen:
             break
+        if genummerd and not nummer and len(x) > 60 and al_stappen:
+            break  # na genummerde stappen: een gewone lap tekst hoort er niet meer bij
         if len(x) >= 12:
-            steps.append(re.sub(r"^\d{1,2}\s*[.)、:]?\s*", "", x))
-    if len(ingredients) < 2 or not steps or len(ingredients) > 60:
+            groepen[-1]["steps"].append(re.sub(r"^\d{1,2}\s*[.)、:]?\s*", "", x))
+    groepen = [g for g in groepen if g["steps"]]
+    if len(ingredients) < 2 or not groepen or len(ingredients) > 60:
         return None
     return {"title": "", "ingredient_groups": split_ingredients(ingredients),
-            "instruction_groups": [{"name": "", "steps": steps}], "method": "text"}
+            "instruction_groups": groepen, "method": "text"}
+
+
+def _stappen_aanvullen(r, root):
+    """Sommige sites geven in hun receptgegevens alleen de titels van de stappen ("Cook the chard", "Serve"),
+    terwijl de pagina de hele uitleg toont. Zoek per titel het blok op de pagina en neem de uitleg daaruit over."""
+    titels = [x for g in r.get("instruction_groups") or [] for x in g["steps"]]
+    if not (2 <= len(titels) <= 15) or sum(map(len, titels)) / len(titels) > 45 or any(len(t) > 70 for t in titels):
+        return
+    gewoon = {}
+    for n in _ordered(root):
+        if n.tag in ("p", "h2", "h3", "h4", "h5", "h6", "div", "span", "strong", "b", "dt", "li", "header"):
+            t = n.text()
+            if 0 < len(t) <= 80:
+                gewoon.setdefault(t.lower().rstrip(":. "), []).append(n)
+    groepen = []
+    for k, titel in enumerate(titels):
+        volgende = titels[k + 1].lower() if k + 1 < len(titels) else None
+        beste = None
+        for n in gewoon.get(titel.lower().rstrip(":. "), []):
+            p = n.parent
+            for _ in range(3):
+                if p is None:
+                    break
+                tekst = p.text("\n")
+                if volgende and volgende in tekst.lower():
+                    break  # te ver: dit blok bevat ook de volgende stap
+                if len(tekst) > len(titel) + 40:
+                    regels = [x for x in tekst.split("\n") if x.strip()]
+                    if regels and regels[0].strip().lower().rstrip(":. ").endswith(titel.lower().rstrip(":. ")):
+                        regels = regels[1:]
+                    regels = [x for x in regels if not re.fullmatch(r"\d{1,2}[.)]?", x.strip())]
+                    if regels and (beste is None or len(" ".join(regels)) > len(" ".join(beste))):
+                        beste = regels
+                    break
+                p = p.parent
+        if not beste or len(" ".join(beste)) > 4000:
+            return
+        groepen.append({"name": titel, "steps": beste})
+    if sum(len(" ".join(g["steps"])) for g in groepen) >= 3 * sum(map(len, titels)):
+        r["instruction_groups"] = groepen
 
 
 def extract_recipe(html_text, url):
@@ -1459,11 +1678,14 @@ def extract_recipe(html_text, url):
             rs = [x for g in r.get("instruction_groups", []) for x in g["steps"]]
             if len(rs) == 1 and len(rs[0]) < 300 and len(hs) >= 2 and len(_words(rs[0]) & _words(" ".join(hs))) < 0.5 * max(1, len(_words(rs[0]))):
                 r["instruction_groups"] = heur["instruction_groups"]
+            elif len(rs) == 1 and len(rs[0]) >= 300 and len(hs) >= 3 and len(_words(rs[0]) & _words(" ".join(hs))) >= 0.6 * len(_words(rs[0])):
+                r["instruction_groups"] = heur["instruction_groups"]  # dezelfde bereiding, maar netjes per stap
             ri = [x for g in r.get("ingredient_groups", []) for x in g["items"]]
             if len(ri) == 1 and len(ri[0]) > 120 and count_ingredients(heur) >= 3:
                 r["ingredient_groups"] = heur["ingredient_groups"]  # alles aan elkaar geplakt in de bron
             if _richer(heur, r):
                 r["ingredient_groups"] = heur["ingredient_groups"]
+        _stappen_aanvullen(r, root)
         if not count_ingredients(r) or not count_steps(r):
             jb = from_json_blobs(root)
             if jb:

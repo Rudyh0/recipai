@@ -96,12 +96,14 @@ for site, page in selectie:
     except Exception as e:  # noqa: BLE001
         r, err = None, f"{type(e).__name__}: {e}"
     ms = (time.perf_counter() - t0) * 1000
-    exp_ing = list(dict.fromkeys(exp.get("ingredients") or []))  # dubbele regels in het testbestand één keer
+    # Ongeldig testgeval: de verwachting zelf heeft geen ingrediënten (bijv. een fotopagina zonder recept)
+    ongeldig = not isinstance(exp.get("ingredients"), list) or not exp.get("ingredients")
+    exp_ing = list(dict.fromkeys(exp.get("ingredients") or [])) if not ongeldig else []  # dubbele regels één keer
     exp_steps = exp.get("instructions_list") or [x for x in (exp.get("instructions") or "").split("\n") if x.strip()]
     page_words = set(norm(re.sub(r"<[^>]+>", " ", __import__("html").unescape(html))).split())
     if r:
         got_ing = [i for g in r["ingredient_groups"] for i in g["items"]]
-        got_steps = [s for g in r["instruction_groups"] for s in g["steps"]]
+        got_steps = [x for g in r["instruction_groups"] for x in ([g["name"]] if g.get("name") else []) + g["steps"]]  # kopjes tellen mee
         title_ok = difflib.SequenceMatcher(None, norm(exp.get("title")), norm(r["title"])).ratio() > 0.8 or norm(exp.get("title")) in norm(r["title"]) or norm(r["title"]) in norm(exp.get("title"))
         # Ingrediënten: zelfde inhoud (woorden) en ongeveer hetzelfde aantal; notatie mag verschillen.
         ew = [w for w in norm(" ".join(exp_ing)).split() if len(w) >= 3 and not w.isdigit() and w in page_words]
@@ -122,12 +124,15 @@ for site, page in selectie:
     ing_missing = bool(exp_ing) and not on_page(exp_ing)
     note = ("stappen niet in de HTML " if steps_missing else "") + ("ingrediënten niet in de HTML" if ing_missing else "")
     ok = bool(r) and title_ok and (ing >= 0.8 or ing_missing) and (st >= 0.6 or not exp_steps or steps_missing)
-    rows.append(dict(site=site, page=os.path.basename(page), lang=exp.get("language") or "?", method=(r or {}).get("method", "-"), ok=ok, title_ok=title_ok,
+    rows.append(dict(site=site, page=os.path.basename(page), ongeldig=ongeldig, lang=exp.get("language") or "?", method=(r or {}).get("method", "-"), ok=ok, title_ok=title_ok,
                      ing=round(ing, 2), steps=round(st, 2), n_exp=len(exp_ing), n_got=len(got_ing), ms=round(ms), err=err + (" [" + note.strip() + "]" if note else ""),
                      title=(r or {}).get("title", ""), image=bool((r or {}).get("image"))))
 
+ongeldige = [r for r in rows if r["ongeldig"]]
+rows = [r for r in rows if not r["ongeldig"]]
 okc = sum(r["ok"] for r in rows)
-print(f"\n{okc}/{len(rows)} recepten goed uitgelezen\n")
+print(f"\n{okc}/{len(rows)} recepten goed uitgelezen" + (f" ({len(ongeldige)} ongeldig testgeval niet meegeteld: "
+      + ", ".join(r["page"] for r in ongeldige) + ")" if ongeldige else "") + "\n")
 langs = {}
 for r in rows: langs.setdefault((r["lang"] or "?").split("-")[0], []).append(r["ok"])
 print("Per taal:", ", ".join(f"{k} {sum(v)}/{len(v)}" for k, v in sorted(langs.items(), key=lambda x: -len(x[1]))))
