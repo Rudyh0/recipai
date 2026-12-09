@@ -81,10 +81,15 @@ def detect_lang(recipe, html_lang=""):
 _FRAC = "½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞"
 _NUM = rf"(?:\d+\s+\d+\s*/\s*\d+|\d+\s*[{_FRAC}]|\d+\s*/\s*\d+|[{_FRAC}]|\d+(?:[.,]\d+)?)"
 _UNITS = (
-    r"cups?|c\.|tablespoons?|tbsps?\.?|tbs\.?|tbl\.?|T|Tb|teaspoons?|tsps?\.?|t|fluid ounces?|fl\.? ?oz\.?|pints?|pt\.?|quarts?|qt\.?"
+    # Eerst de langere vormen uit andere talen, anders wint "c." (cup) bij "1 c. à soupe"
+    r"c\.\s?à\.?\s?s\.?|c\.\s?à\.?\s?c\.?|c\.\s?à\s(?:soupe|café)|cuill[eè]res?\sà\s(?:soupe|café)|colher(?:es)?\sde\s(?:sopa|chá)"
+    r"|cups?|c\.|tablespoons?|tbsps?\.?|tbs\.?|tbl\.?|T|Tb|teaspoons?|tsps?\.?|t|fluid ounces?|fl\.? ?oz\.?|pints?|pt\.?|quarts?|qt\.?"
     r"|gallons?|gal\.?|ounces?|oz\.?|pounds?|lbs?\.?|sticks?|inch(?:es)?|in\.|milliliters?|millilitres?|ml\.?|mL|centiliters?|cl\.?"
     r"|deciliters?|dl\.?|liters?|litres?|l\.?|L|ltr\.?|milligrams?|mg\.?|grammes?|grams?|gr\.?|g\.?|kilograms?|kilos?|kg\.?"
-    r"|centimeters?|cm\.?|millimeters?|mm\.?|eetlepels?|el\.?|EL|theelepels?|tl\.?|TL|Essl\.?|Teel\.?|kopjes?|Tassen?|tasses?|tazas?"
+    r"|centimeters?|cm\.?|millimeters?|mm\.?|eetlepels?|el\.?|EL|theelepels?|tl\.?|TL|Essl\.?|Teel\.?|kopjes?|bekers?|Tassen?|tasses?|tazas?"
+    # Lepels en kopjes in andere talen (de omrekenaar kent ze en toont ze in jouw taal)
+    r"|Esslöffel|Teelöffel|cucharadas?|cucharaditas?|cucchia(?:i|io|ini|ino)|xícaras?|tazze|tazza"
+    r"|łyż(?:ka|ki|ek)|łyżecz(?:ka|ki|ek)|szklan(?:ka|ki|ek)|ek|evőkanál|kk|kávéskanál|dkg|dag|lžíce|lžička|lžičky|hrnek|hrnky"
 )
 _PREFIX = re.compile(rf"^\s*((?:ca\.?\s*|about\s+|±\s*)?{_NUM}(?:\s*(?:-|–|to|tot)\s*{_NUM})?(?:\s*(?:{_UNITS})(?=$|[\s,;:)]))?)\s*(.*)$")
 
@@ -97,6 +102,9 @@ def split_prefix(line):
 
 
 # ----------------------------------------------------------------------------- vertalers
+
+VERSIE = 2  # verhogen als de vertaler beter wordt: oude vertalingen in de cache tellen dan niet meer
+
 
 class TranslateError(Exception):
     pass
@@ -171,6 +179,21 @@ def _ai(texts, target, source=None):
     return out
 
 
+def translate_items(items, target, source=None):
+    """items: lijst van (soort, tekst). Soort helpt de eigen vertaler het beste model te kiezen."""
+    p = provider()
+    if not p:
+        raise TranslateError("translate_disabled")
+    if p == "lokaal":
+        try:
+            return VERTALER.vertaal(items, source or "mul", target)
+        except VertaalFout as e:
+            raise TranslateError(f"translate_failed: {e}") from e
+        except Exception as e:  # noqa: BLE001
+            raise TranslateError(f"translate_failed: {e}") from e
+    return translate_texts([t for _, t in items], target, source)
+
+
 def translate_texts(texts, target, source=None):
     p = provider()
     if not p:
@@ -179,7 +202,7 @@ def translate_texts(texts, target, source=None):
         return []
     try:
         if p == "lokaal":
-            res = VERTALER.vertaal(texts, source or "mul", target)
+            res = VERTALER.vertaal([("tekst", t) for t in texts], source or "mul", target)
         elif p == "deepl":
             res = _deepl(texts, target, source)
         elif p == "libretranslate":
@@ -200,51 +223,52 @@ def translate_texts(texts, target, source=None):
 def translate_recipe(recipe, target, db=None):
     """Vertaal een recept. Geeft een nieuw recept terug met translated_from en lang."""
     source = recipe.get("lang") or detect_lang(recipe)
-    key = hashlib.sha256((target + json.dumps(recipe, sort_keys=True, ensure_ascii=False)).encode()).hexdigest()
+    key = hashlib.sha256(f"{VERSIE}|{provider()}|{os.environ.get('RECIPAI_VERTALER_KWALITEIT', 'hoog')}|{target}|".encode()
+                         + json.dumps(recipe, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     if db is not None:
         cached = db.translation_get(key)
         if cached:
             return cached
 
-    texts = []
+    items = []
 
-    def want(s):
+    def want(soort, s):
         if s and re.search(r"[^\W\d_]", s):
-            texts.append(s)
-        return s
+            items.append((soort, s))
 
-    for k in ("title", "description", "yield_text", "notes"):
-        want(recipe.get(k, ""))
-    prefixes = []
+    want("titel", recipe.get("title", ""))
+    for k in ("description", "notes"):
+        want("tekst", recipe.get(k, ""))
+    want("kop", recipe.get("yield_text", ""))
     for g in recipe.get("ingredient_groups", []):
-        want(g.get("name", ""))
+        want("kop", g.get("name", ""))
         for item in g["items"]:
             pre, rest = split_prefix(item)
-            prefixes.append(pre)
-            want(rest)
+            want("ingr", rest)
     for g in recipe.get("instruction_groups", []):
-        want(g.get("name", ""))
-        for s in g["steps"]:
-            want(s)
+        want("kop", g.get("name", ""))
+        for st in g["steps"]:
+            want("stap", st)
 
-    uniq = list(dict.fromkeys(texts))
-    src = source or None
-    done = dict(zip(uniq, translate_texts(uniq, target, src)))
-    tr = lambda s: done.get(s, s) if s else s  # noqa: E731
+    uniq = list(dict.fromkeys(items))
+    done = dict(zip(uniq, translate_items(uniq, target, source or None)))
+
+    def tr(soort, s):
+        return done.get((soort, s), s) if s else s
 
     out = dict(recipe)
-    for k in ("title", "description", "yield_text", "notes"):
-        out[k] = tr(recipe.get(k, ""))
-    it = iter(prefixes)
+    out["title"] = tr("titel", recipe.get("title", ""))
+    for k in ("description", "notes"):
+        out[k] = tr("tekst", recipe.get(k, ""))
+    out["yield_text"] = tr("kop", recipe.get("yield_text", ""))
     out["ingredient_groups"] = []
     for g in recipe.get("ingredient_groups", []):
-        items = []
+        regels = []
         for item in g["items"]:
-            pre = next(it)
-            _, rest = split_prefix(item)
-            items.append(f"{pre} {tr(rest)}".strip() if pre else tr(item))
-        out["ingredient_groups"].append({"name": tr(g.get("name", "")), "items": items})
-    out["instruction_groups"] = [{"name": tr(g.get("name", "")), "steps": [tr(s) for s in g["steps"]]}
+            pre, rest = split_prefix(item)
+            regels.append(f"{pre} {tr('ingr', rest)}".strip() if pre else tr("ingr", item))
+        out["ingredient_groups"].append({"name": tr("kop", g.get("name", "")), "items": regels})
+    out["instruction_groups"] = [{"name": tr("kop", g.get("name", "")), "steps": [tr("stap", st) for st in g["steps"]]}
                                  for g in recipe.get("instruction_groups", [])]
     out["lang"] = target
     out["translated_from"] = source or ""

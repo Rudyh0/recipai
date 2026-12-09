@@ -1,12 +1,20 @@
 """De eigen vertaler van RecipAI.
 
 Draait helemaal op je eigen server: neurale vertaalmodellen (OPUS-MT van de Universiteit van Helsinki,
-licentie CC-BY 4.0, omgezet naar CTranslate2) plus een eigen keukenwoordenlijst. Er gaat geen tekst naar
-een andere partij en er is geen account of sleutel nodig.
+licentie CC-BY 4.0, omgezet naar CTranslate2) plus een eigen keukenwoordenlijst (keukentaal.py).
+Er gaat geen tekst naar een andere partij en er is geen account of sleutel nodig.
 
-Modellen staan in RECIPAI_MODELLEN (standaard /var/lib/recipai/modellen), één map per model met
-model.bin, source.spm, target.spm en recipai.json. Ontbreekt een model, dan haalt RecipAI het (als dat mag)
-één keer op uit de release van RecipAI op GitHub (RECIPAI_MODELLEN_URL).
+Hoe een recept vertaald wordt:
+  - per soort tekst het model dat daar het best in is (getest op echte recepten):
+      ingrediënten: basismodel, met het woord "Ingredient:" ervoor als context
+      bereiding, titel, tips: het grote model (vloeiender), met het basismodel als vangnet
+  - talen zonder goed rechtstreeks model gaan via het Engels (bijv. Spaans -> Engels -> Nederlands)
+  - hoeveelheden aan het begin van een ingrediënt gaan nooit door het model
+  - dubbelzinnige maten in de bereiding (oz, lb, °F, ...) worden beschermd
+  - vaste keukentermen komen uit de woordenlijst
+
+Modellen staan in RECIPAI_MODELLEN (standaard /var/lib/recipai/modellen). Ontbreekt er een, dan haalt
+RecipAI hem één keer op uit de release van RecipAI op GitHub (RECIPAI_MODELLEN_URL).
 """
 
 import hashlib
@@ -18,74 +26,86 @@ import tarfile
 import tempfile
 import threading
 import time
+import unicodedata
 import urllib.request
 from collections import OrderedDict
 
 from . import keukentaal
 
-# Welke talen vallen onder de taalgroepen van de modellen
-GROEPEN = {
-    "gmw": "en de nl af fy lb li yi nds".split(),
-    "gem": "en de nl af fy lb da no nb nn sv is fo".split(),
-    "gmq": "da no nb nn sv is fo".split(),
-    "roa": "fr es it pt ro ca gl oc".split(),
-    "ROMANCE": "fr es it pt ro ca gl oc".split(),
-    "itc": "fr es it pt ro ca gl la".split(),
-    "zle": "ru uk be".split(),
-    "zlw": "pl cs sk".split(),
-    "zls": "bg hr sr sl mk bs".split(),
-    "sla": "ru uk be pl cs sk bg hr sr sl mk bs".split(),
-    "ces_slk": "cs sk".split(),
-    "fiu": "fi hu et".split(),
-    "urj": "fi hu et".split(),
-    "grk": ["el"],
-    "sem": "ar he mt".split(),
-    "trk": "tr az kk uz".split(),
-}
-DRIELETTER = {"nld": "nl", "eng": "en", "deu": "de", "afr": "af", "fry": "fy", "ltz": "lb", "fra": "fr", "spa": "es",
-              "ita": "it", "por": "pt"}
+THREADS = int(os.environ.get("RECIPAI_VERTALER_THREADS", "0") or 0) or min(4, os.cpu_count() or 2)
+MAX_GELADEN = int(os.environ.get("RECIPAI_VERTALER_MAX", "4"))
 
-MAX_GELADEN = int(os.environ.get("RECIPAI_VERTALER_MAX", "3"))
-THREADS = int(os.environ.get("RECIPAI_VERTALER_THREADS", "0")) or min(4, os.cpu_count() or 2)
+# Welk model brengt een taal naar het Engels (getest; zie lab/). Andere talen: mul-en.
+NAAR_EN = {
+    "de": "de-en", "fr": "fr-en", "es": "es-en", "it": "it-en", "pt": "roa-en", "ro": "roa-en", "ca": "ca-en",
+    "gl": "gl-en", "nl": "nl-en", "sv": "sv-en", "da": "da-en", "no": "gmq-en-big", "nb": "gmq-en-big", "nn": "gmq-en-big",
+    "is": "is-en", "fi": "fi-en", "et": "et-en", "lv": "lv-en", "lt": "lt-en-big", "pl": "pl-en", "cs": "cs-en",
+    "sk": "sk-en", "hu": "hu-en-big", "ru": "zle-en-big", "uk": "uk-en", "be": "zle-en-big", "bg": "bg-en", "hr": "zls-en",
+    "sr": "zls-en", "bs": "zls-en", "sl": "zls-en", "mk": "zls-en", "el": "grk-en", "tr": "tr-en-big", "ja": "ja-en",
+    "zh": "zh-en", "ko": "ko-en", "ar": "ar-en", "he": "he-en-big", "id": "id-en", "ms": "id-en", "vi": "vi-en",
+    "th": "th-en",
+}
+# Niet gebruiken: deze grote modellen bleken bij het omzetten kapot te gaan (geven onzin): it-en-big, el-en-big, ces_slk-en-big.
+# Rechtstreekse routes die beter bleken dan via het Engels
+DIRECT = {
+    ("nl", "en"): {"*": [("nl-en", "")]},
+}
+# Getest en afgewezen: de-nl en es-nl rechtstreeks (via het Engels is duidelijk beter).
+# Engels -> Nederlands per soort tekst. "snel" gebruikt alleen het basismodel (minder geheugen, sneller).
+EN_NL = {
+    "hoog": {"ingr": [("en-nl", "")], "kop": [("en-nl", "")], "*": [("gmw-gmw-big", ">>nld<<")]},
+    "snel": {"*": [("en-nl", "")]},
+}
+TERUGVAL = {"gmw-gmw-big": ("en-nl", "")}  # vangnet als het grote model Engelse woorden laat staan
+
+# "Ingredient:" ervoor geeft het model context (anders wordt "turkey" bijvoorbeeld "Turkije")
+DRAGER = {"en": "Ingredient: ", "de": "Zutat: ", "fr": "Ingrédient : ", "es": "Ingrediente: ", "it": "Ingrediente: ",
+          "pt": "Ingrediente: ", "nl": "Ingrediënt: ", "pl": "Składnik: ", "sv": "Ingrediens: ", "da": "Ingrediens: ",
+          "no": "Ingrediens: ", "nb": "Ingrediens: ", "hu": "Hozzávaló: ", "cs": "Surovina: ", "sk": "Surovina: ",
+          "ru": "Ингредиент: ", "uk": "Інгредієнт: ", "fi": "Ainesosa: ", "tr": "Malzeme: ", "el": "Υλικό: ", "ro": "Ingredient: "}
+_DRAGER_WEG = re.compile(r"^\s*[\"'“]?(?:(?:Ingredi[eë]nt(?:en)?|Ingredients?|Ingrediente|Zutat(?:en)?|Ingrédients?|Składnik|Ingrediens"
+                         r"|(?:Raw )?Materials?|Grondstof(?:fen)?|Bestanddeel|Onderdeel|Component|Hozzávaló|Surovina|Malzeme)\s*[:：]\s*"
+                         r"|(?:Ingredi[eë]nt(?:en)?|Ingredients?)\s+)", re.I)
+_MEERVOUD = re.compile(r"(\w)\((n|en|e|er|s|es|eren)\)")
+
+
+def kwaliteit():
+    return "snel" if os.environ.get("RECIPAI_VERTALER_KWALITEIT", "hoog") == "snel" else "hoog"
+
+
+def plan(bron, doel, soort):
+    """Lijst van (model, token)-stappen voor deze taal en soort tekst, of None."""
+    if bron == doel:
+        return []
+    if (bron, doel) in DIRECT:
+        d = DIRECT[(bron, doel)]
+        return list(d.get(soort, d["*"]))
+    if doel == "en":
+        return [(NAAR_EN.get(bron, "mul-en"), "")]
+    if doel == "nl":
+        tabel = EN_NL[kwaliteit()]
+        en_nl = list(tabel.get(soort, tabel["*"]))
+        if bron == "en":
+            return en_nl
+        return [(NAAR_EN.get(bron, "mul-en"), "")] + en_nl
+    return None
 
 
 class VertaalFout(Exception):
     pass
 
 
-def _cache_lru(maxsize):
-    data = OrderedDict()
-    lock = threading.Lock()
-
-    def get(k):
-        with lock:
-            if k in data:
-                data.move_to_end(k)
-                return data[k]
-        return None
-
-    def put(k, v):
-        with lock:
-            data[k] = v
-            data.move_to_end(k)
-            while len(data) > maxsize:
-                data.popitem(last=False)
-    return get, put
-
-
 # ----------------------------------------------------------------------------- zinnen knippen
 
-_AFK = r"(?:ca|approx|appr|e\.g|i\.e|min|max|tbsp|tsp|tbs|oz|lb|lbs|pt|qt|gr|kg|ml|cl|dl|no|nr|st|dr|vs|etc|incl|excl|bzw|ggf|evtl|ca|z\.b|u\.a|el|tl|gr|env|cf|p\.ex|ecc|aprox|pág)"
+_AFK = (r"(?:ca|approx|appr|e\.g|i\.e|min|max|tbsp|tsp|tbs|oz|lb|lbs|pt|qt|gr|kg|ml|cl|dl|no|nr|st|dr|vs|etc|incl|excl|bzw"
+        r"|ggf|evtl|z\.b|u\.a|el|tl|env|cf|p\.ex|ecc|aprox|th|vel|q\.b|mins?|hrs?|sec|temp|pkg|tbl)")
 _ZIN = re.compile(r"(?<=[.!?。！？])\s+(?=[\"'“‘(\[]?[A-ZÀ-ÖØ-ÞĀ-ſА-ЯΑ-Ω0-9])")
 
 
 def zinnen(tekst):
     """Knip een tekst in zinnen (niet na afkortingen zoals 'ca.' of 'tbsp.')."""
     tekst = tekst.strip()
-    if len(tekst) < 80:
-        return [tekst]
-    delen = []
-    start = 0
+    delen, start = [], 0
     for m in _ZIN.finditer(tekst):
         voor = tekst[start:m.start()]
         if re.search(rf"\b{_AFK}\.$", voor, re.I) or re.search(r"\b[A-Z]\.$", voor):
@@ -96,7 +116,7 @@ def zinnen(tekst):
     return [d for d in delen if d]
 
 
-# ----------------------------------------------------------------------------- modellen
+# ----------------------------------------------------------------------------- een model
 
 def model_map():
     return os.environ.get("RECIPAI_MODELLEN") or "/var/lib/recipai/modellen"
@@ -107,21 +127,10 @@ class Model:
         self.pad = pad
         self.meta = meta
         self.naam = os.path.basename(pad)
-        self.bron = meta.get("bron", "")
-        self.doel = meta.get("doel", "")
-        self.groot = "big" in self.naam
         self._tr = None
         self._sp = None
+        self._tekens = None
         self.lock = threading.Lock()
-
-    def bronnen(self):
-        return GROEPEN.get(self.bron, [self.bron]) if self.bron != "mul" else ["*"]
-
-    def doelen(self):
-        toks = self.meta.get("doeltokens") or []
-        if toks:
-            return {DRIELETTER.get(t, t): f">>{t}<<" for t in toks}
-        return {self.doel: ""}
 
     def laad(self):
         with self.lock:
@@ -132,21 +141,51 @@ class Model:
                                                   inter_threads=1, intra_threads=THREADS)
                 self._sp = (spm.SentencePieceProcessor(model_file=os.path.join(self.pad, "source.spm")),
                             spm.SentencePieceProcessor(model_file=os.path.join(self.pad, "target.spm")))
+                sp = self._sp[0]
+                self._tekens = set("".join(sp.id_to_piece(i) for i in range(sp.get_piece_size())))
             return self._tr, self._sp
 
     def los(self):
         with self.lock:
-            self._tr = None
-            self._sp = None
+            self._tr = self._sp = self._tekens = None
 
-    def vertaal(self, zinnen_, prefix=""):
+    def _bekend(self, tekst):
+        """Tekens die het model niet kent (bijv. î in crème fraîche) vereenvoudigen, anders krijg je '⁇'."""
+        uit = []
+        for ch in tekst:
+            if ch in self._tekens or ch.isspace() or ch.isdigit():
+                uit.append(ch)
+                continue
+            basis = "".join(c for c in unicodedata.normalize("NFKD", ch) if not unicodedata.combining(c))
+            uit.append(basis if basis and all(c in self._tekens for c in basis) else ch)
+        return "".join(uit)
+
+    def vertaal(self, zinnen_, token=""):
         tr, (sp_s, sp_t) = self.laad()
-        toks = [([prefix] if prefix else []) + sp_s.encode(z, out_type=str)[:400] + ["</s>"] for z in zinnen_]
-        lang = max((len(t) for t in toks), default=10)
-        res = tr.translate_batch(toks, beam_size=4, max_batch_size=24, max_decoding_length=min(512, int(lang * 2.2) + 12),
+        toks = [([token] if token else []) + sp_s.encode(self._bekend(z), out_type=str)[:400] + ["</s>"] for z in zinnen_]
+        lengte = max((len(t) for t in toks), default=10)
+        res = tr.translate_batch(toks, beam_size=4, max_batch_size=24, max_decoding_length=min(512, int(lengte * 2.2) + 12),
                                  repetition_penalty=1.05, no_repeat_ngram_size=4)
-        return [sp_t.decode(r.hypotheses[0]) for r in res]
+        return [_herstel_onbekend(sp_t.decode(r.hypotheses[0])) for r in res]
 
+
+# Het doelvocabulaire van sommige modellen mist é/è/ñ...: "sauté" komt dan terug als "saut ⁇". Bekende woorden herstellen.
+_GEACCENTUEERD = """sauté sautéed sautéing sautés crème purée puréed café soufflé flambé flambéed rosé entrée frappé consommé glacé
+fraîche crêpe crêpes pâté jalapeño jalapeños piña brûlée gruyère béchamel mélange entrecôte açaí naïve""".split()
+_ONBEKEND_RX = [(re.compile("".join((r"\s?⁇" if i == len(w) - 1 else r"\s?⁇\s?") if ord(c) > 127 else re.escape(c)
+                                    for i, c in enumerate(w)) + r"(?!\w)", re.I), w)
+                for w in sorted(_GEACCENTUEERD, key=len, reverse=True)]
+
+
+def _herstel_onbekend(tekst):
+    if "⁇" in tekst:
+        for rx, woord in _ONBEKEND_RX:
+            tekst = rx.sub(lambda m: woord[:1].upper() + woord[1:] if m.group(0)[:1].isupper() else woord, tekst)
+        tekst = re.sub(r"\s*⁇\s*", " ", tekst)
+    return re.sub(r"\s{2,}", " ", tekst).strip()
+
+
+# ----------------------------------------------------------------------------- de vertaler
 
 class Vertaler:
     def __init__(self):
@@ -154,10 +193,9 @@ class Vertaler:
         self.modellen = {}
         self.geladen = OrderedDict()
         self.scan_tijd = 0
-        self.cache_get, self.cache_put = _cache_lru(50000)
+        self.cache = OrderedDict()
+        self.cache_lock = threading.Lock()
         self.download_lock = threading.Lock()
-
-    # -------------------------------------------------------------- welke modellen zijn er
 
     def scan(self, force=False):
         if not force and time.time() - self.scan_tijd < 60:
@@ -177,7 +215,8 @@ class Vertaler:
             self.modellen = gevonden
             self.scan_tijd = time.time()
 
-    def runtime_ok(self):
+    @staticmethod
+    def runtime_ok():
         try:
             import ctranslate2  # noqa: F401
             import sentencepiece  # noqa: F401
@@ -189,133 +228,155 @@ class Vertaler:
         if not self.runtime_ok():
             return False
         self.scan()
-        return bool(self.modellen) or bool(_manifest_url())
+        return bool(self.modellen) or (os.environ.get("RECIPAI_MODELLEN_DOWNLOAD", "1") != "0" and bool(_manifest_url()))
 
-    # -------------------------------------------------------------- routes
-
-    def _beste(self, bron, doel, modellen):
-        kandidaten = []
-        for m in modellen.values():
-            dl = m.doelen()
-            if doel not in dl:
-                continue
-            br = m.bronnen()
-            if bron in br:
-                specifiek = 3 if m.bron == bron else 2
-            elif "*" in br:
-                specifiek = 1
-            else:
-                continue
-            kandidaten.append((specifiek, m.groot, m, dl[doel]))
-        if not kandidaten:
-            return None
-        kandidaten.sort(key=lambda k: (k[0], k[1]), reverse=True)
-        return kandidaten[0][2], kandidaten[0][3]
-
-    def route(self, bron, doel, modellen=None):
-        """Lijst van (model, doeltoken) om van bron naar doel te komen, of None."""
-        modellen = modellen if modellen is not None else self.modellen
-        if bron == doel:
-            return []
-        direct = self._beste(bron, doel, modellen)
-        if direct and direct[0].bron == bron:
-            return [direct]
-        if doel != "en" and bron != "en":
-            via1 = self._beste(bron, "en", modellen)
-            via2 = self._beste("en", doel, modellen)
-            if via1 and via2 and (not direct or via1[0].bron == bron):
-                return [via1, via2]
-        if direct:
-            return [direct]
-        if doel == "en" or bron == "en":
-            return None
-        return None
-
-    def benodigd(self, bron, doel):
-        """Welke modellen (namen uit de release) zijn nodig voor deze taal? Voor downloaden op verzoek."""
-        man = _manifest()
-        if not man:
-            return []
-        virtueel = {m["naam"]: Model(os.path.join(model_map(), m["naam"]), m) for m in man.get("modellen", [])}
-        r = self.route(bron, doel, virtueel)
-        return [m.naam for m, _ in r] if r else []
-
-    def zorg_voor(self, bron, doel):
+    def bestaat(self, naam):
         self.scan()
-        if self.route(bron, doel):
+        if naam in self.modellen:
             return True
         if os.environ.get("RECIPAI_MODELLEN_DOWNLOAD", "1") == "0":
             return False
-        for naam in self.benodigd(bron, doel):
-            if naam not in self.modellen:
-                download_model(naam)
-        self.scan(force=True)
-        return bool(self.route(bron, doel))
+        return any(m["naam"] == naam for m in (_manifest() or {}).get("modellen", []))
 
-    # -------------------------------------------------------------- vertalen
-
-    def _model_gebruik(self, m):
+    def model(self, naam):
+        self.scan()
+        if naam not in self.modellen:
+            if os.environ.get("RECIPAI_MODELLEN_DOWNLOAD", "1") == "0":
+                raise VertaalFout(f"model_ontbreekt:{naam}")
+            download_model(naam)
+            self.scan(force=True)
+        m = self.modellen.get(naam)
+        if m is None:
+            raise VertaalFout(f"model_ontbreekt:{naam}")
         with self.lock:
-            self.geladen[m.naam] = m
-            self.geladen.move_to_end(m.naam)
+            self.geladen[naam] = m
+            self.geladen.move_to_end(naam)
             while len(self.geladen) > MAX_GELADEN:
                 _, oud = self.geladen.popitem(last=False)
                 oud.los()
+        return m
 
-    def _stap(self, teksten, model, token, bron, doel):
-        """Eén vertaalstap voor een lijst teksten (met cache, zinnen knippen en de keukenwoordenlijst)."""
-        uit = [None] * len(teksten)
-        te_doen = {}
-        for i, t in enumerate(teksten):
-            key = f"{model.naam}|{token}|{t}"
-            c = self.cache_get(key)
+    # -------------------------------------------------------------- cache
+
+    def _cget(self, k):
+        with self.cache_lock:
+            if k in self.cache:
+                self.cache.move_to_end(k)
+                return self.cache[k]
+        return None
+
+    def _cput(self, k, v):
+        with self.cache_lock:
+            self.cache[k] = v
+            while len(self.cache) > 50000:
+                self.cache.popitem(last=False)
+
+    # -------------------------------------------------------------- vertalen
+
+    def _met_model(self, teksten, naam, token, bron, doel, soort):
+        """Een lijst teksten met één model vertalen: zinnen knippen, maten beschermen, achteraf herstellen."""
+        m = self.model(naam)
+        stukken, waar = [], []
+        for j, t in enumerate(teksten):
+            for z in zinnen(t) if soort != "ingr" else [t]:
+                voor, bescherm = keukentaal.voorbewerk(z, bron, doel)
+                stukken.append(voor)
+                waar.append((j, bescherm, z))
+        vert = m.vertaal(stukken, token) if stukken else []
+        per = [[] for _ in teksten]
+        opnieuw = []
+        tweede = doel == "nl" and naam in TERUGVAL
+        mislukt = []
+        for n, ((j, bescherm, origineel), v) in enumerate(zip(waar, vert)):
+            try:
+                per[j].append((origineel, keukentaal.nabewerk(v, bescherm, origineel, bron, doel)))
+            except keukentaal.CodeKwijt:
+                per[j].append((origineel, None))
+                opnieuw.append((j, len(per[j]) - 1, origineel))
+            except keukentaal.Mislukt:
+                per[j].append((origineel, None))
+                mislukt.append((j, len(per[j]) - 1, origineel))
+        if opnieuw and not tweede:
+            # Een beschermcode sneuvelde (zeldzaam): die zinnen opnieuw, alleen met de maten beschermd
+            los = [keukentaal.voorbewerk(o, bron, doel, termen=False) for _, _, o in opnieuw]
+            vert2 = m.vertaal([t for t, _ in los], token)
+            for (j, k, o), (t, b), v in zip(opnieuw, los, vert2):
+                try:
+                    per[j][k] = (o, keukentaal.nabewerk(v, b, o, bron, doel))
+                except keukentaal.CodeKwijt:
+                    try:
+                        per[j][k] = (o, keukentaal.nabewerk(m.vertaal([o], token)[0], [], o, bron, doel))
+                    except keukentaal.Mislukt:
+                        mislukt.append((j, k, o))
+                except keukentaal.Mislukt:
+                    mislukt.append((j, k, o))
+        # Ontspoorde zin naar het Engels? Nog een kans met het algemene meertalige model.
+        if mislukt and doel == "en" and naam != "mul-en" and self.bestaat("mul-en"):
+            for (j, k, o), v in zip(mislukt, self.model("mul-en").vertaal([o for _, _, o in mislukt])):
+                try:
+                    per[j][k] = (o, keukentaal.nabewerk(v, [], o, bron, doel))
+                except (keukentaal.Mislukt, keukentaal.CodeKwijt):
+                    pass
+        # Tweede mening: elke zin ook met het basismodel, en per zin de beste kiezen (keukentermen goed, geen Engels).
+        if doel == "nl" and naam in TERUGVAL:
+            alt_naam, alt_tok = TERUGVAL[naam]
+            plekken = [(j, k) for j, zz in enumerate(per) for k in range(len(zz))]
+            alt = self._met_model([per[j][k][0] for j, k in plekken], alt_naam, alt_tok, bron, doel, "stap_alt")
+            for (j, k), a in zip(plekken, alt):
+                o, v = per[j][k]
+                kandidaten = [c for c in (v, a) if c is not None]
+                per[j][k] = (o, keukentaal.kies(o, kandidaten) if kandidaten else None)
+        # Lukte een zin echt niet (onzin of een ongepast woord)? Dan krijgt die tekst None: de aanroeper houdt het origineel.
+        return [None if any(v is None for _, v in zz) else " ".join(v for _, v in zz).strip() for zz in per]
+
+    def vertaal(self, items, bron, doel):
+        """items: lijst van (soort, tekst) met soort in titel/ingr/stap/kop/tekst. Geeft vertalingen terug."""
+        uit = [None] * len(items)
+        groepen = {}
+        for i, (soort, tekst) in enumerate(items):
+            if not tekst or not re.search(r"[^\W\d_]", tekst):
+                uit[i] = tekst
+                continue
+            sleutel = f"{bron}|{doel}|{kwaliteit()}|{soort}|{tekst}"
+            c = self._cget(sleutel)
             if c is not None:
                 uit[i] = c
                 continue
-            vast = keukentaal.vaste_vertaling(t, bron, doel)
+            vast = keukentaal.vaste_vertaling(tekst, bron, doel) if soort in ("ingr", "kop", "titel") else None
             if vast is not None:
                 uit[i] = vast
+                self._cput(sleutel, vast)
                 continue
-            te_doen.setdefault(t, []).append(i)
-        if te_doen:
-            self._model_gebruik(model)
-            uniek = list(te_doen)
-            stukken, waar = [], []
-            for j, t in enumerate(uniek):
-                for z in zinnen(t):
-                    voor, bescherm = keukentaal.voorbewerk(z, bron, doel)
-                    stukken.append(voor)
-                    waar.append((j, bescherm, z))
-            vert = model.vertaal(stukken, token) if stukken else []
-            per_tekst = [[] for _ in uniek]
-            for (j, bescherm, origineel), v in zip(waar, vert):
-                per_tekst[j].append(keukentaal.nabewerk(v, bescherm, origineel, bron, doel))
-            for j, t in enumerate(uniek):
-                res = " ".join(per_tekst[j]).strip() or t
-                self.cache_put(f"{model.naam}|{token}|{t}", res)
-                for i in te_doen[t]:
-                    uit[i] = res
+            groepen.setdefault(soort, []).append(i)
+        for soort, idx in groepen.items():
+            stappen = plan(bron, doel, soort)
+            if stappen is None:
+                raise VertaalFout(f"geen_route:{bron}-{doel}")
+            # Ontbreekt een model voor deze taal (niet hier, niet in de release)? Dan het algemene model naar het Engels.
+            stappen = [(n if self.bestaat(n) or not n.endswith(("-en", "-en-big")) else "mul-en", t) for n, t in stappen]
+            teksten = [_MEERVOUD.sub(r"\1\2", items[i][1]) for i in idx]  # "Zwiebel(n)" -> "Zwiebeln", "egg(s)" -> "eggs"
+            if soort == "ingr":
+                teksten = [DRAGER.get(bron, "") + keukentaal.verpakking(t, bron) for t in teksten]
+            taal = bron
+            for naam, token in stappen:
+                stap_doel = "en" if naam.endswith("-en") or naam.endswith("-en-big") else doel
+                actief = [k for k, t in enumerate(teksten) if t is not None]
+                for k, t in zip(actief, self._met_model([teksten[k] for k in actief], naam, token, taal, stap_doel, soort)):
+                    teksten[k] = t
+                taal = stap_doel
+            for i, t in zip(idx, teksten):
+                if t is None:
+                    # Liever het origineel dan een ontspoorde of ongepaste vertaling
+                    uit[i] = items[i][1]
+                    continue
+                if soort == "ingr":
+                    t = _DRAGER_WEG.sub("", t)
+                    if doel == "nl":
+                        t = re.sub(r"^(?:de|het|een)\s+(?=\w)", "", t)  # "350 g de courgette" -> "350 g courgette"
+                    t = t[:1].lower() + t[1:] if items[i][1][:1].islower() else t
+                uit[i] = t
+                self._cput(f"{bron}|{doel}|{kwaliteit()}|{soort}|{items[i][1]}", t)
         return uit
-
-    def vertaal(self, teksten, bron, doel):
-        if not teksten:
-            return []
-        if not self.zorg_voor(bron, doel):
-            if not self.zorg_voor("mul", doel):
-                raise VertaalFout(f"geen_model:{bron}-{doel}")
-            bron_route = "mul"
-        else:
-            bron_route = bron
-        route = self.route(bron_route, doel) or self.route("mul", doel)
-        if route is None:
-            raise VertaalFout(f"geen_route:{bron}-{doel}")
-        huidig = list(teksten)
-        taal = bron
-        for model, token in route:
-            stap_doel = DRIELETTER.get(token.strip("><"), model.doel) if token else model.doel
-            huidig = self._stap(huidig, model, token, taal, stap_doel)
-            taal = stap_doel
-        return huidig
 
 
 # ----------------------------------------------------------------------------- downloaden uit de release
@@ -332,19 +393,20 @@ def _manifest():
         return _MANIFEST["data"]
     lokaal = os.path.join(model_map(), "manifest.json")
     data = None
-    if os.path.exists(lokaal):
+    if os.path.exists(lokaal) and time.time() - os.path.getmtime(lokaal) < 86400:
         try:
             data = json.load(open(lokaal, encoding="utf-8"))
         except ValueError:
             data = None
-    if data is None and _manifest_url() and os.environ.get("RECIPAI_MODELLEN_DOWNLOAD", "1") != "0":
+    if data is None and _manifest_url():
         try:
             with urllib.request.urlopen(_manifest_url() + "/manifest.json", timeout=20) as r:  # noqa: S310 (vast adres)
                 data = json.loads(r.read().decode("utf-8"))
             os.makedirs(model_map(), exist_ok=True)
             json.dump(data, open(lokaal, "w", encoding="utf-8"))
         except (OSError, ValueError):
-            data = None
+            if os.path.exists(lokaal):
+                data = json.load(open(lokaal, encoding="utf-8"))
     _MANIFEST.update(t=time.time(), data=data)
     return data
 
@@ -361,6 +423,7 @@ def download_model(naam):
         os.makedirs(model_map(), exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=model_map(), suffix=".tar.gz")
         os.close(fd)
+        uitpak = None
         try:
             h = hashlib.sha256()
             with urllib.request.urlopen(f"{_manifest_url()}/{info['bestand']}", timeout=60) as r, open(tmp, "wb") as f:  # noqa: S310
@@ -380,10 +443,11 @@ def download_model(naam):
                 t.extractall(uitpak)  # noqa: S202 (gecontroleerd hierboven)
             shutil.rmtree(doel, ignore_errors=True)
             os.replace(os.path.join(uitpak, naam), doel)
-            shutil.rmtree(uitpak, ignore_errors=True)
         finally:
             if os.path.exists(tmp):
                 os.remove(tmp)
+            if uitpak:
+                shutil.rmtree(uitpak, ignore_errors=True)
 
 
 VERTALER = Vertaler()

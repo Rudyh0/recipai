@@ -18,7 +18,9 @@ EN_NL = {
     "bread flour": "broodmeel", "self-raising flour": "zelfrijzend bakmeel", "self-rising flour": "zelfrijzend bakmeel",
     "whole wheat flour": "volkorenmeel", "wholemeal flour": "volkorenmeel", "cake flour": "patentbloem",
     "almond flour": "amandelmeel", "almond meal": "amandelmeel", "coconut flour": "kokosmeel", "rye flour": "roggemeel",
-    "spelt flour": "speltmeel", "cornstarch": "maizena", "corn starch": "maizena", "cornflour": "maizena",
+    "spelt flour": "speltmeel", "rice flour": "rijstmeel", "chickpea flour": "kikkererwtenmeel",
+    "gram flour": "kikkererwtenmeel", "buckwheat flour": "boekweitmeel", "oat flour": "havermeel", "tapioca flour": "tapiocameel",
+    "potato flour": "aardappelzetmeel", "semolina flour": "griesmeel", "pastry flour": "patentbloem", "00 flour": "bloem type 00", "cornstarch": "maizena", "corn starch": "maizena", "cornflour": "maizena",
     "baking soda": "zuiveringszout", "bicarbonate of soda": "zuiveringszout", "baking powder": "bakpoeder",
     "active dry yeast": "gedroogde gist", "instant yeast": "instantgist", "dry yeast": "gedroogde gist", "yeast": "gist",
     "fresh yeast": "verse gist", "vanilla extract": "vanille-extract", "pure vanilla extract": "pure vanille-extract",
@@ -45,7 +47,7 @@ EN_NL = {
     "heavy cream": "slagroom", "heavy whipping cream": "slagroom", "whipping cream": "slagroom", "double cream": "dubbele room",
     "single cream": "kookroom", "light cream": "kookroom", "half-and-half": "koffieroom", "sour cream": "zure room",
     "crème fraîche": "crème fraîche", "creme fraiche": "crème fraîche", "cream cheese": "roomkaas", "yogurt": "yoghurt",
-    "greek yogurt": "Griekse yoghurt", "plain yogurt": "naturel yoghurt", "evaporated milk": "koffiemelk",
+    "greek yogurt": "Griekse yoghurt", "plain yogurt": "naturel yoghurt", "evaporated milk": "koffiemelk", "half and half": "koffieroom",
     "sweetened condensed milk": "gecondenseerde melk", "condensed milk": "gecondenseerde melk", "egg": "ei", "eggs": "eieren",
     "large egg": "groot ei", "large eggs": "grote eieren", "egg yolk": "eidooier", "egg yolks": "eidooiers",
     "egg white": "eiwit", "egg whites": "eiwitten",
@@ -125,7 +127,9 @@ EN_NL = {
     "pecans": "pecannoten", "hazelnuts": "hazelnoten", "cashews": "cashewnoten", "peanuts": "pinda's", "pine nuts": "pijnboompitten",
     "pistachios": "pistachenoten", "peanut butter": "pindakaas", "creamy peanut butter": "smeuïge pindakaas", "tahini": "tahin",
     "sesame seeds": "sesamzaad", "chia seeds": "chiazaad", "flaxseed": "lijnzaad", "sunflower seeds": "zonnebloempitten",
-    "pumpkin seeds": "pompoenpitten",
+    "pumpkin seeds": "pompoenpitten", "sprig of thyme": "takje tijm", "sprigs of thyme": "takjes tijm", "sprig of rosemary": "takje rozemarijn",
+    "sprigs of rosemary": "takjes rozemarijn", "sprig thyme": "takje tijm", "nigella seeds": "nigellazaad", "nigella": "nigellazaad", "black cumin": "zwarte komijn",
+    "black cumin seeds": "zwarte komijnzaad", "kalonji": "nigellazaad",
     # vlees en vis
     "chicken breast": "kipfilet", "chicken breasts": "kipfilets", "boneless skinless chicken breasts": "kipfilets zonder vel",
     "chicken thighs": "kippendijen", "boneless skinless chicken thighs": "kippendijfilet", "chicken": "kip",
@@ -185,20 +189,83 @@ KOPJES_NL = {
     "crust": "Bodem", "notes": "Tips", "equipment": "Benodigdheden",
 }
 
-# Bekende fouten van het vertaalmodel (na vertaling, Nederlands)
+# Bekende fouten van het vertaalmodel (na vertaling, Nederlands). Gevonden met lab/termen.py op echte recepten.
+def _zelfde_hoofdletter(oud, nieuw):
+    return nieuw[:1].upper() + nieuw[1:] if oud[:1].isupper() else nieuw
+
+
+def _vervang(nieuw):
+    return lambda m: _zelfde_hoofdletter(m.group(0), nieuw)
+
+
+_VUUR = {"lage": "laag", "zachte": "laag", "hoge": "hoog", "sterke": "hoog", "middelhoge": "middelhoog", "medium-hoge": "middelhoog",
+         "medium hoge": "middelhoog", "medium-high": "middelhoog", "medium": "matig", "matige": "matig", "middelmatige": "matig",
+         "middelgrote": "matig", "gemiddelde": "matig", "middellage": "laag tot matig", "medium-lage": "laag tot matig"}
+
 NL_CORRECTIES = [
-    (r"\bbloem voor alle doeleinden\b", "bloem"), (r"\bmeel voor alle doeleinden\b", "bloem"),
-    (r"\balzijdige bloem\b", "bloem"), (r"\buniversele bloem\b", "bloem"),
-    (r"\bkoosjer zout\b", "grof zout"), (r"\bkosher zout\b", "grof zout"), (r"\bperkamentpapier\b", "bakpapier"),
-    (r"\bperkament papier\b", "bakpapier"), (r"\bbakvel\b", "bakplaat"), (r"\bbakblad\b", "bakplaat"),
-    (r"\bbak ?plaat\b", "bakplaat"), (r"\bbak ?soda\b", "zuiveringszout"), (r"\bbakken frisdrank\b", "zuiveringszout"),
-    (r"\bbakpoeder soda\b", "zuiveringszout"), (r"\bmaïszetmeel\b", "maizena"), (r"\bmaiszetmeel\b", "maizena"),
-    (r"\bzware room\b", "slagroom"), (r"\bzware slagroom\b", "slagroom"), (r"\bkookspray\b", "bakspray"),
-    (r"\bfrituurpan\b(?=.*\bmet\b)", "koekenpan"), (r"\bkoriander bladeren\b", "korianderblaadjes"),
-    (r"\bgroene uien\b", "lente-uitjes"), (r"\bsjalotjes\b", "sjalotten"), (r"\bkruidnagels? (?:van )?knoflook\b", "teentjes knoflook"),
-    (r"\bknoflookkruidnagels?\b", "teentjes knoflook"), (r"\bbel ?peper\b", "paprika"), (r"\bpaprika peper\b", "paprika"),
-    (r"\bcourgettes\b", "courgettes"), (r"\bvoorverwarm(?:en)? de oven\b", "verwarm de oven voor"),
-    (r"\bhalf-en-half\b", "koffieroom"), (r"\bboterbloem\b", "boter en bloem"),
+    # termen
+    (r"\bbloem voor alle doeleinden\b", "bloem"), (r"\bmeel voor alle doeleinden\b", "bloem"), (r"\balzijdige bloem\b", "bloem"),
+    (r"\buniversele bloem\b", "bloem"), (r"\bkoosjer ?zout\b", "grof zout"), (r"\bkosher zout\b", "grof zout"),
+    (r"\bperkament ?papier\b", "bakpapier"), (r"\bmet perkament beklede\b", "met bakpapier beklede"), (r"\bperkament\b", "bakpapier"),
+    (r"\bbakvel\b", "bakplaat"), (r"\bbakblad\b", "bakplaat"), (r"\bbak ?soda\b", "zuiveringszout"), (r"\bbakken frisdrank\b", "zuiveringszout"),
+    (r"\bmaïszetmeel\b", "maizena"), (r"\bmaiszetmeel\b", "maizena"), (r"\bzware (?:slag)?room\b", "slagroom"), (r"\bzware crème\b", "slagroom"),
+    (r"\bkookspray\b", "bakspray"), (r"\bkoriander ?bladeren\b", "korianderblaadjes"), (r"\bgroene uien\b", "lente-uitjes"),
+    (r"\bkruidnagels? (?:van )?knoflook\b", "teentjes knoflook"), (r"\bknoflookkruidnagels?\b", "teentjes knoflook"),
+    (r"\bbel ?pepers?\b", "paprika"), (r"\bpaprika peper\b", "paprika"), (r"\bhalf-en-half\b", "koffieroom"), (r"\beierwas\b", "losgeklopt ei"),
+    (r"\bpluizig\b", "luchtig"), (r"\bkwarktaart\b", "cheesecake"), (r"\bkippenbouillon bouillon\b", "kippenbouillon"),
+    # werkwoorden die Engels bleven of letterlijk vertaald zijn
+    (r"\bwhisk(?:en|t)?\b", _vervang("klop")), (r"\bbeat\b", _vervang("klop")), (r"\bseared\b", "dichtgeschroeid"),
+    (r"\bsear\b", _vervang("schroei dicht")), (r"\b[Tt]ransfer(?:eer)? naar\b", _vervang("doe over in")),
+    (r"\b[Tt]ransfer(?:eer)?\b", _vervang("doe over")), (r"\b(?:[Pp]oets|[Bb]orstel)\b", _vervang("bestrijk")),
+    (r"\bgeborsteld\b", "bestreken"), (r"\bborstelen\b", "bestrijken"), (r"\bmet een motregen(?: van)?\b", "met een scheutje"),
+    (r"\been motregen(?: van)?\b", "een scheutje"), (r"\bmotregen(?:t|en)?\b", _vervang("besprenkel")),
+    (r"\b[Gg]ooi (?=samen|met|om|alles|ze|het|de|door elkaar|tot)", _vervang("hussel ")), (r"\bgegooid\b", "gehusseld"),
+    (r"\bom (?:te )?(?:jassen|jas|coaten|bekleden)\b", "zodat alles bedekt is"), (r"\b[Zz]ift\b", _vervang("zeef")),
+    (r"\bgezift\b", "gezeefd"), (r"\bziften\b", "zeven"), (r"\b[Cc]r[eè]me de boter\b", _vervang("klop de boter")),
+    (r"\bde boter (te )?cremeren\b", r"de boter romig \1kloppen"), (r"\b[Cc]remeer\b", _vervang("klop")),
+    (r"\b[Dd]ompel (.{1,40}?) af\b", lambda m: _zelfde_hoofdletter(m.group(0), f"giet {m.group(1)} af")),
+    (r"\b([Ll])ijn (een|de|het|twee|drie|vier|\d+|je|uw|jouw|elke|alle) ", lambda m: ("B" if m.group(1) == "L" else "b") + f"ekleed {m.group(2)} "),
+    (r"\b([Vv])ouw (?:voorzichtig |zachtjes )?in (.{2,80}?)([.;]|$)", lambda m: ("S" if m.group(1) == "V" else "s") + f"patel {m.group(2)} erdoor{m.group(3)}"),
+    (r"\b[Vv]erspreid\b", _vervang("verdeel")),
+    (r"\b([Bb])estrijk (?:de |het )?(?:losgeklopt ei|eierwas) over (.{2,60}?)([.;]|$)", lambda m: f"{m.group(1)}estrijk {m.group(2)} met losgeklopt ei{m.group(3)}"),
+    (r"\b(serveer|dien)( \w+)? (warm|koud)e? of (?:op )?kamertemperatuur\b", lambda m: f"{'Serveer' if m.group(1)[0].isupper() else 'serveer'}{m.group(2) or ''} {m.group(3)} of op kamertemperatuur"),
+    (r"\b(?:het|de) laken\b", "de bakplaat"), (r"\((?:fan|ventilator)\)", "(hetelucht)"),
+    (r"\b([Vv])oorverwarm (de|je|uw) oven (?:tot|op|naar|bij) ", lambda m: ("V" if m.group(1) == "V" else "v") + f"erwarm {m.group(2)} oven voor op "),
+    (r"\b([Rr])oer tot (?:je|u) (?:wilt|verwelkt bent|verwelkt)\b", lambda m: m.group(1) + "oer tot het geslonken is"),
+    (r"\b[Ss]eizoen (?=met|naar|het|de|elk|alles|goed|royaal|licht)", _vervang("breng op smaak ")),
+    (r"\b(?:brouw(?:en|t)?)\b", lambda m: _zelfde_hoofdletter(m.group(0), "grillen" if m.group(0).lower().endswith("en") else "grill")),
+    (r"\b([Bb])evestig (.{2,50}?) met (bakpapier|aluminiumfolie|folie)\b", lambda m: f"{m.group(1)}ekleed {m.group(2)} met {m.group(3)}"),
+    (r"\bverslaan\b", "kloppen"), (r"\b[Vv]ersla\b", _vervang("klop")), (r"\b[Aa]fvoeren\b", _vervang("giet af")),
+    (r"\bsaaien\b", "fruiten"), (r"\b[Gg]ooi naar de jas\b", _vervang("hussel zodat alles bedekt is")), (r"\bkapers\b", "kappertjes"),
+    (r"\b(?:een )?beregening(?: van)?\b", "een scheutje"), (r"\bbotermelk\b", "karnemelk"), (r"\bbloemblaadjes\b", "roosjes"),
+    (r"\bde boter te crème\b", "de boter romig te kloppen"), (r"\b[Cc]rème (boter en (?:de )?suiker)\b", lambda m: _zelfde_hoofdletter(m.group(0), f"klop {m.group(1)}")),
+    (r"\b[Bb]ezink in\b", _vervang("giet geleidelijk")),
+    (r"\b[Dd]ruppel (.{0,20}?)af\b", lambda m: _zelfde_hoofdletter(m.group(0), f"laat {m.group(1)}uitlekken")),
+    (r"\b[Bb]eregen\b", _vervang("besprenkel")), (r"\bbroil(?:en)?\b", "grill"), (r"\bpierce\b", "prik"),
+    (r"\b([Gg])ooi (.{1,40}?) (?=met|in|door)", lambda m: ("H" if m.group(1) == "G" else "h") + f"ussel {m.group(2)} "),
+    (r"\bdonkergouden bruin\b", "donker goudbruin"), (r"\bgouden ?bruine\b", "goudbruine"), (r"\bgouden ?bruin\b", "goudbruin"),
+    (r"\b[Vv]oorverwarm(?:en)? (?:de |je |uw )?oven (?:op|tot|naar|bij) ", _vervang("verwarm de oven voor op ")),
+    (r"(°\s?C|° C)\s*(?:ventilator|fan)\b", r"\1 hetelucht"), (r"\bgehakt (knoflook|ui|sjalot|peterselie|koriander|bieslook)\b", r"gehakte \1"),
+    (r"(?:^|(?<=[.!?]\s))Zoet\b(?= \d|,| tot| gedurende| ongeveer| een| de| het)", "Fruit"), (r"\bgarnering met\b", "garneer met"),
+    (r"\b[Bb]elijn\b", _vervang("bekleed")), (r"\bhalf en half\b", "koffieroom"), (r"\bbekers\b", "kopjes"), (r"\bbeker\b", "kopje"),
+    (r"\bbakken soda\b", "zuiveringszout"), (r"\ball-purpose bloem\b", "bloem"),
+    (r"\b[Gg]rate\b", _vervang("rasp")), (r"\b[Ww]rap\b", _vervang("wikkel")),
+    (r",\s*verzacht\b", ", zacht"), (r"\bverzachte (boter|roomboter|roomkaas)\b", r"zachte \1"),
+    # "Voeg peterselie." mist het tweede deel van het werkwoord
+    (r"(?<!\w)(Voeg (?:(?!toe\b|bij\b|samen\b)[^\s,.!?;:]+ ){0,4}(?!toe\b|bij\b|samen\b)[^\s,.!?;:]+)(?=[.!?]|$)", r"\1 toe"),
+    (r"(\d)\s*degrees\s*C(?:elsius)?\b", r"\1 °C"), (r"(\d)\s*degrees\s*F(?:ahrenheit)?\b", r"\1 °F"),
+    (r"(\d{3})\s*degrees\b", r"\1 graden"), (r"\btijmstrengen\b", "takjes tijm"), (r"\btijmstreng\b", "takje tijm"),
+    (r"\brozemarijnstreng\b", "takje rozemarijn"), (r"\bkop-?ui\b", "ui"), (r"\bin pucks\b", "in plakjes"),
+    (r"\brode en groene pepers?\b", "rode en groene paprika"), (r"\bgroene en rode pepers?\b", "groene en rode paprika"),
+    # vuur en temperatuur
+    (r"\b(?:op|over|bij|met|in|naar|tot)(?: een)? (lage|hoge|middelhoge|medium[- ]?hoge|medium-high|medium|matige|middelmatige|middelgrote|gemiddelde|middellage|medium-lage|zachte|sterke) (?:warmte|hitte|vuur)\b",
+     lambda m: f"op {_VUUR.get(m.group(1).lower(), m.group(1))} vuur"),
+    (r"\b(?:uit|van) de (?:hitte|warmte)\b", "van het vuur"), (r"\b[Vv]erwijder (.{0,30}?)van het vuur\b", lambda m: _zelfde_hoofdletter(m.group(0), f"haal {m.group(1)}van het vuur")),
+    (r"\b(?:om|naar|bij) (?=\d{2,3}\s?(?:°|degrees|graden))", "op "), (r"\bvoor (?=\d+(?:\s?[-–]\s?\d+)? (?:minuten|minuut|uur|seconden)\b)", ""),
+    (r"\btot (goed |net |volledig )?gecombineerd\b", lambda m: f"tot alles {m.group(1) or ''}gemengd is"), (r"\bgecombineerd\b", "gemengd"),
+    # bebloemd werkblad
+    (r"\b(?:royaal |licht |goed |ruim )?(?:gemalen|bebloemde|gebloemde|meelde|bemeelde|met meel bestoven) (werk(?:oppervlak|blad)|aanrecht|oppervlak)\b",
+     r"met bloem bestoven \1"),
 ]
 
 # Duits -> Nederlands (rechtstreeks model; alleen vaste termen)
@@ -214,7 +281,31 @@ DE_NL = {
 }
 
 # Vertalingen van de woordenlijst per taalpaar
-LIJSTEN = {("en", "nl"): EN_NL, ("de", "nl"): DE_NL}
+def _vormen(woorden, engels):
+    """Alle vormen van een woord (spaties) of van een woordgroep (gescheiden door |) naar één Engelse term."""
+    return {w.strip(): engels for w in (woorden.split("|") if "|" in woorden else woorden.split()) if w.strip()}
+
+
+# Woorden die een model naar het Engels aantoonbaar verkeerd vertaalt (pl-en maakt van czarnuszka een scheldwoord,
+# van głąb "idiot"). Deze worden vooraf vastgezet, met alle verbuigingen.
+NAAR_EN_VAST = {
+    "pl": {**_vormen("czarnuszka czarnuszki czarnuszkę czarnuszką czarnuszce czarnuszek", "nigella seeds"),
+           **_vormen("głąb głąba głąbem głąbie głąby głąbów", "stalk"),
+           **_vormen("oliwa oliwy oliwę oliwą oliwie", "olive oil"),
+           **_vormen("oliwa z oliwek|oliwy z oliwek|oliwę z oliwek|oliwą z oliwek", "olive oil"),
+           **_vormen("oliwa z pierwszego tłoczenia|oliwy z pierwszego tłoczenia|oliwę z pierwszego tłoczenia|oliwą z pierwszego tłoczenia",
+                     "extra virgin olive oil"),
+           **_vormen("ciasto ciasta cieście", "dough")},
+    "ru": {**_vormen("тесто теста тесту тестом тесте", "dough"),
+           **_vormen("нигелла нигеллы нигеллу чернушка чернушки чернушку", "nigella seeds")},
+    "uk": {**_vormen("тісто тіста тісту тістом тісті", "dough"),
+           **_vormen("чорнушка чорнушки чорнушку", "nigella seeds")},
+    "cs": _vormen("černucha černuchy černuchu", "nigella seeds"),
+    "hu": _vormen("feketekömény feketeköményt feketeköménnyel", "nigella seeds"),
+    "tr": _vormen("çörek otu|çörekotu|çörek otunu|çörekotunu", "nigella seeds"),
+}
+
+LIJSTEN = {("en", "nl"): EN_NL, ("de", "nl"): DE_NL, **{(taal, "en"): lijst for taal, lijst in NAAR_EN_VAST.items()}}
 BIJ = {("en", "nl"): EN_NL_BIJ}
 KOPJES = {("en", "nl"): KOPJES_NL}
 
@@ -258,64 +349,170 @@ def vaste_vertaling(tekst, bron, doel):
     return None
 
 
-# ----------------------------------------------------------------------------- maten beschermen
+# ----------------------------------------------------------------------------- beschermen met codes
 
-# Maten in de bereiding blijven precies zoals ze zijn (anders wordt "8 oz" bijvoorbeeld "8 ons", en dat is iets anders).
+# Alleen maten die een vertaler kan verknoeien ("8 ounces" -> "8 ons", maar een Nederlands ons is 100 gram).
+# Lepels en kopjes mag het model gewoon vertalen ("eetlepels", "kopjes"): die kent de omrekenaar ook.
 _GETAL = r"(?:\d+(?:[.,]\d+)?(?:\s*[-–]\s*\d+(?:[.,]\d+)?)?|\d+\s*/\s*\d+|\d+\s+\d+/\d+|[½¼¾⅓⅔⅛]|\d+[½¼¾⅓⅔⅛])"
-_EENHEID = (r"(?:cups?|tablespoons?|tbsps?|tbs|teaspoons?|tsps?|ounces?|oz|pounds?|lbs?|fl\.? ?oz|pints?|quarts?|gallons?|sticks?"
+_EENHEID = (r"(?:ounces?|oz|pounds?|lbs?|fl\.? ?oz|pints?|quarts?|gallons?|sticks?"
             r"|grams?|g|kg|kilograms?|ml|milliliters?|millilitres?|l|liters?|litres?|cl|dl|inch(?:es)?|cm|mm"
             r"|°\s?[CF]|º\s?[CF]|degrees?(?:\s+[CF](?:ahrenheit|elsius)?)?)")
 _MAAT = re.compile(rf"(?<![\w/]){_GETAL}\s*-?\s*{_EENHEID}(?![a-zA-Z])", re.I)
 
+_BREUKGETAL = re.compile(r"(?<![\w/])(?:\d+\s+)?(?:\d+\s*/\s*\d+|[½¼¾⅓⅔⅛⅜⅝⅞])(?![\w/])")
 
-def voorbewerk(zin, bron, doel):
-    """Maten vervangen door een getal-code die het model ongemoeid laat. Geeft (tekst, info) terug."""
+# Losse woorden die het model vaak verkeerd doet; meerwoordige termen uit de lijst worden altijd beschermd.
+_LASTIG = """cornstarch cornflour cilantro zucchini zucchinis eggplant eggplants scallion scallions skillet skillets broiler
+parchment arugula chickpeas shallot shallots molasses panko sriracha tahini half-and-half nigella kalonji flour""".split()
+_EXTRA_EN_NL = {"scallion whites": "het wit van de lente-uitjes", "scallion greens": "het groen van de lente-uitjes",
+                "parchment": "bakpapier", "skillets": "koekenpannen", "zucchinis": "courgettes", "eggplants": "aubergines",
+                "cheesecake": "cheesecake", "egg wash": "losgeklopt ei", "cream cheese frosting": "roomkaasglazuur",
+                "ice bath": "ijsbad", "work surface": "werkblad", "rimmed baking sheets": "bakplaten met opstaande rand",
+                "baking sheets": "bakplaten", "sheet pans": "bakplaten", "mixing bowls": "mengkommen", "saucepans": "steelpannen"}
+_HET = set("""zout zuiveringszout bakpapier water meel deeg bladerdeeg filodeeg kruimeldeeg vlees rundvlees varkensvlees lamsvlees
+paneermeel citroensap limoensap sinaasappelsap bakpoeder zeezout tafelzout volkorenmeel amandelmeel broodmeel kokosmeel roggemeel
+speltmeel cacaopoeder kerriepoeder chilipoeder paprikapoeder knoflookpoeder uienpoeder gemberpoeder sesamzaad chiazaad lijnzaad
+bakvet ei eiwit rooster werkblad ijsbad wit groen vanille-extract gehakt rundergehakt varkensgehakt kipgehakt kalkoengehakt""".split())
+_BESCHERM_CACHE = {}
+
+
+def _bescherm_lijst(bron, doel):
+    lijst = dict(LIJSTEN.get((bron, doel)) or {})
+    if (bron, doel) == ("en", "nl"):
+        lijst.update(_EXTRA_EN_NL)
+        termen = [t for t in lijst if " " in t or "-" in t or t in _LASTIG or t in _EXTRA_EN_NL]
+    elif doel == "en":
+        termen = list(lijst)  # bewust gekozen probleemwoorden: altijd vastzetten
+    else:
+        termen = [t for t in lijst if " " in t]
+    termen.sort(key=len, reverse=True)
+    if not termen:
+        return None, lijst
+    return re.compile(r"(?<![\w-])(" + "|".join(re.escape(t) for t in termen) + r")(?![\w-])", re.I), lijst
+
+
+def _code(i):
+    letters = "ABCDEFGHIJKLMNOPQRSTUVWXY"
+    return "ZZ" + (letters[i] if i < 25 else "Z" + letters[(i - 25) % 25])
+
+
+def voorbewerk(zin, bron, doel, termen=True):
+    """Maten en vaste termen vervangen door codes (ZZA, ZZB, ...) die het model ongemoeid laat (99,5% komt terug).
+    Geeft (tekst, lijst van (code, vervanging)) terug."""
     beschermd = []
 
-    def vervang(m):
-        beschermd.append(m.group(0))
-        return f"{len(beschermd) * 1111}"  # 1111, 2222, ... : gewone getallen, die blijven staan
+    def maat(m):
+        code = _code(len(beschermd))
+        beschermd.append((code, m.group(0)))
+        return code
 
+    tekst = zin
     if os.environ.get("RECIPAI_VERTALER_BESCHERM", "1") == "1":
-        tekst = _MAAT.sub(vervang, zin)
-    else:
-        tekst = zin
-    # Vaste termen alvast in de doeltaal zetten (het model neemt ze over)
-    lijst = LIJSTEN.get((bron, doel))
-    if lijst and bron == "en":
-        for en, nl in _VOOR_VERVANG:
-            tekst = en.sub(nl, tekst)
+        tekst = _MAAT.sub(maat, tekst)
+        # Breuken altijd: het model maakt van "½" anders soms "1 2" of "1-4"
+        tekst = _BREUKGETAL.sub(maat, tekst)
+    if termen and os.environ.get("RECIPAI_VERTALER_VOOR", "1") == "1":
+        if (bron, doel) not in _BESCHERM_CACHE:
+            _BESCHERM_CACHE[(bron, doel)] = _bescherm_lijst(bron, doel)
+        rx, lijst = _BESCHERM_CACHE[(bron, doel)]
+        if rx is not None:
+            def term(m):
+                code = _code(len(beschermd))
+                doelterm = lijst[m.group(0).lower()]
+                begin = m.start() == 0 or tekst[:m.start()].rstrip().endswith((".", ":", "!", "?"))
+                if m.group(0)[:1].isupper() and doelterm[:1].islower() and begin:
+                    doelterm = doelterm[:1].upper() + doelterm[1:]
+                beschermd.append((code, doelterm))
+                return code
+            tekst = rx.sub(term, tekst)
     return tekst, beschermd
+
+
+_SCHELD = re.compile(r"\b(?:nigg(?:er|a)s?|nikkers?|negers?|negerin|kaffers?|kankerlijer|mongool|spleetogen|spleetoog|hoer(?:en)?|kut|fuck\w*|shit)\b", re.I)
+
+_BREUK = {"1⁄2": "½", "1⁄4": "¼", "3⁄4": "¾", "1⁄3": "⅓", "2⁄3": "⅔", "1⁄8": "⅛", "3⁄8": "⅜", "5⁄8": "⅝", "7⁄8": "⅞"}
+
+
+class Mislukt(Exception):
+    """De vertaling van een zin is onbruikbaar (ontspoord of ongepast); de vertaler kiest dan een ander model of het origineel."""
+
+
+class CodeKwijt(Exception):
+    """Het model heeft een beschermcode veranderd; de zin wordt dan opnieuw vertaald zonder codes."""
 
 
 def nabewerk(vertaling, beschermd, origineel, bron, doel):
     uit = vertaling
-    for i, maat in enumerate(beschermd, start=1):
-        code = f"{i * 1111}"
-        if code in uit:
-            uit = uit.replace(code, maat, 1)
-        else:
-            # Het model heeft de code veranderd (bijv. "1.111"): probeer die vormen, anders achteraan niets doen
-            alt = re.compile(rf"{code[0]}[.,\s]?{code[1:]}")
-            if alt.search(uit):
-                uit = alt.sub(maat, uit, count=1)
+    for code, vervanging in beschermd:
+        m = re.search(rf"\b{code}\b", uit) or re.search(rf"{code[:2]}\s?{code[2:]}", uit, re.I)
+        if not m:
+            raise CodeKwijt(code)
+        voor = uit[:m.start()]
+        if doel == "nl" and vervanging.split(" ")[-1].lower() in _HET:
+            voor = re.sub(r"\b([Dd])e\s+$", lambda mm: ("H" if mm.group(1) == "D" else "h") + "et ", voor)
+        uit = voor + vervanging + uit[m.end():]
+    # Het model schrijft ½ als 1⁄2 (breukstreep); terugzetten
+    uit = re.sub(r"(\d)\s?(\d⁄\d)", lambda m: m.group(1) + " " + _BREUK.get(m.group(2), m.group(2).replace("⁄", "/")), uit)
+    uit = re.sub(r"\d⁄\d", lambda m: _BREUK.get(m.group(0), m.group(0).replace("⁄", "/")), uit)
     if doel == "nl":
         for patroon, goed in _NL_CORR:
             uit = patroon.sub(goed, uit)
     uit = re.sub(r"\s+([,.;:!?])", r"\1", uit)
     uit = re.sub(r"\s{2,}", " ", uit).strip()
-    # Model ontspoord (veel te lang, herhalingen)? Dan liever het origineel dan onzin.
+    # Nooit een scheldwoord doorlaten (een model kan bijv. "nigella" verkeerd omzetten)
+    if _SCHELD.search(uit) and not _SCHELD.search(origineel):
+        raise Mislukt("ongepast")
+    # Model ontspoord (veel te lang, herhalingen)?
     if len(uit) > 4 * len(origineel) + 40 or re.search(r"(\b\w+\b)(?:\W+\1\b){4,}", uit):
-        return origineel
+        raise Mislukt("ontspoord")
     return _hoofdletter(origineel, uit)
 
 
-# Termen die we vóór het model al vervangen (alleen meerwoordige of vaak fout vertaalde termen)
-_VOOR_LIJST = [
-    "all-purpose flour", "all purpose flour", "baking soda", "bicarbonate of soda", "kosher salt", "parchment paper",
-    "baking sheet", "sheet pan", "heavy cream", "heavy whipping cream", "half-and-half", "confectioners' sugar",
-    "confectioners sugar", "powdered sugar", "cornstarch", "corn starch", "green onions", "scallions", "cilantro",
-    "zucchini", "eggplant", "bell pepper", "red pepper flakes", "cooking spray", "dutch oven", "skillet", "broiler",
-]
-_VOOR_VERVANG = [(re.compile(rf"\b{re.escape(t)}\b", re.I), EN_NL[t]) for t in _VOOR_LIJST]
-_NL_CORR = [(re.compile(p, re.I), g) for p, g in NL_CORRECTIES]
+# Woorden die in een Nederlandse vertaling niet horen (het model liet ze in het Engels staan)
+_ENGELS = set("""the and with until whisk skillet saucepan drain season stir add bake cook heat pour place remove serve cover simmer
+boil chop slice melt combine beat fold sprinkle toss transfer cool into onto about minutes large small medium bowl sheet tray
+preheat aside together evenly golden brown each then while when this that from your should will lightly gently remaining
+mixture batter dough cubed diced minced sliced chopped shredded grated drained rinsed softened melted divided optional
+tablespoon tablespoons teaspoon teaspoons cup cups bone-in boneless skinless sprigs cloves pinch dash grate wrap""".split())
+
+
+# Welke Nederlandse woorden horen bij een Engelse keukenterm? Om per zin de beste vertaling te kiezen.
+_TERM_NL = [(re.compile(e, re.I), re.compile(n, re.I)) for e, n in [
+    (r"\bwhisk", r"klop|garde|roer|meng"), (r"\btoss", r"hussel|schep|meng|bedek"), (r"\bbrush", r"bestrijk|insmeer|kwast"),
+    (r"\bdrizzle", r"besprenkel|sprenkel|scheutje|druppel"), (r"\bfloured\b", r"bloem"), (r"\bfold (?:in|through)\b", r"spatel|schep|voorzichtig"),
+    (r"\bsimmer", r"sudder|zacht|pruttel|laag vuur"), (r"\bsaut[ée]", r"fruit|bak|sauteer|smoor|sauté"), (r"\bset aside\b", r"apart|opzij"),
+    (r"\bpreheat", r"voor"), (r"\bknead", r"kneed"), (r"\bgrease[ds]?\b", r"vet"), (r"\bline (?:a|the|two|2|an)\b", r"bekleed|beleg"),
+    (r"\bseason", r"smaak|kruid"), (r"\bgarnish", r"garneer|garnering|versier"), (r"\bminced\b", r"gehakt|fijn|geperst"),
+    (r"\bdiced\b", r"blokjes"), (r"\bsear\b", r"schroei|bruin|aanbraad|braad"), (r"\bbroil", r"grill"), (r"\bsift", r"zeef|gezeefd"),
+    (r"\bstir", r"roer|meng"), (r"\bbeat\b", r"klop|mix|meng"), (r"\bdrain", r"giet|uitlek|afgegoten"), (r"\bchop", r"hak|gehakt|snij|snipper"),
+    (r"\bbake\b", r"bak"), (r"\bboil", r"kook|kokend"), (r"\bmelt", r"smelt|gesmolten"), (r"\bslice", r"snij|plak|gesneden"),
+]]
+
+
+def term_score(bron, vertaling):
+    """Hoeveel keukentermen uit de bronzin zijn goed terug te vinden in de vertaling?"""
+    return sum(1 for e, n in _TERM_NL if e.search(bron) and n.search(vertaling))
+
+
+def kies(bron, kandidaten):
+    """Beste vertaling van een zin: meeste goede termen, minste Engels; bij gelijkspel de eerste (vloeiendste)."""
+    return max(kandidaten, key=lambda v: (term_score(bron, v) * 2 - engels_over(v), -kandidaten.index(v)))
+
+
+def engels_over(tekst):
+    """Hoeveel duidelijk Engelse woorden staan er nog in een Nederlandse vertaling?"""
+    return sum(1 for w in re.findall(r"[a-zA-Z][a-zA-Z'-]*", tekst) if w.lower() in _ENGELS)
+
+
+_VERPAK = re.compile(r"^((?:cans?|tins?|jars?|packages?|pkgs?\.?|packets?|bags?|box(?:es)?|bottles?|bunch(?:es)?|heads?|sprigs?"
+                     r"|slices?|pieces?|cartons?|blocks?|loaf|loaves|ears?|stalks?|ribs?|fillets?|containers?|tubs?|sheets?)\s+)(?!of\b)", re.I)
+
+
+def verpakking(tekst, bron):
+    """'can black beans' -> 'can of black beans': anders leest het model 'can' als werkwoord."""
+    if bron != "en":
+        return tekst
+    return _VERPAK.sub(lambda m: m.group(1) + "of ", tekst, count=1)
+
+
+_NL_CORR = [(re.compile(p, re.I) if not re.search(r"\[[A-Z][a-z]\]", p) else re.compile(p), g) for p, g in NL_CORRECTIES]

@@ -10,7 +10,7 @@ jobs:
       - name: Omrekenen (JavaScript)
         run: node --test tests/units.test.mjs
       - name: Uitlezen (Python 3.10, zoals Ubuntu 22.04)
-        run: cd server && python3 -m unittest tests/test_extract.py
+        run: cd server && python3 -m unittest tests/test_extract.py tests/test_vertaler.py
       - name: API end-to-end
         run: |
           python3 -m http.server 8801 --directory server/tests/fixtures --bind 127.0.0.1 &

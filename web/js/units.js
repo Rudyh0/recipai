@@ -7,9 +7,9 @@ const NUM = `(?:\\d+\\s+\\d+\\s*\\/\\s*\\d+|\\d+\\s*[${FC}]|\\d+\\s*\\/\\s*\\d+|
 
 // Eenheden. f = factor naar de basis (ml, g of cm). sys = welk stelsel.
 export const UNITS = {
-  cup:    { kind: 'vol', f: 240, sys: 'us', frac: true, a: ['cups', 'cup', 'c.', 'c'], nl: ['cup', 'cups'], en: ['cup', 'cups'] },
-  tbsp:   { kind: 'vol', f: 15, sys: 'both', frac: true, a: ['tablespoons', 'tablespoon', 'tbsps', 'tbsp.', 'tbsp', 'tbs.', 'tbs', 'tbl.', 'tbl', 'T', 'Tb', 'eetlepels', 'eetlepel', 'eetl.', 'eetl', 'el.', 'el', 'EL', 'Essl.', 'EL.'], nl: ['el', 'el'], en: ['tbsp', 'tbsp'] },
-  tsp:    { kind: 'vol', f: 5, sys: 'both', frac: true, a: ['teaspoons', 'teaspoon', 'tsps', 'tsp.', 'tsp', 't', 'theelepels', 'theelepel', 'theel.', 'theel', 'tl.', 'tl', 'TL', 'Teel.'], nl: ['tl', 'tl'], en: ['tsp', 'tsp'] },
+  cup:    { kind: 'vol', f: 240, sys: 'us', frac: true, a: ['cups', 'cup', 'c.', 'c', 'kopjes', 'kopje', 'bekers', 'beker', 'Tassen', 'Tasse', 'tasses', 'tasse', 'tazas', 'taza', 'tazze', 'tazza', 'xícaras', 'xícara', 'szklanki', 'szklanka', 'szklanek', 'hrnek', 'hrnky'], nl: ['cup', 'cups'], en: ['cup', 'cups'] },
+  tbsp:   { kind: 'vol', f: 15, sys: 'both', frac: true, a: ['tablespoons', 'tablespoon', 'tbsps', 'tbsp.', 'tbsp', 'tbs.', 'tbs', 'tbl.', 'tbl', 'T', 'Tb', 'eetlepels', 'eetlepel', 'eetl.', 'eetl', 'el.', 'el', 'EL', 'Essl.', 'EL.', 'Esslöffel', 'cucharadas', 'cucharada', 'cucchiai', 'cucchiaio', 'colheres de sopa', 'colher de sopa', 'cuillères à soupe', 'cuillère à soupe', 'c. à soupe', 'c.à.s.', 'c.à.s', 'c. à s.', 'c. à s', 'cuil. à soupe', 'łyżki', 'łyżka', 'łyżek', 'evőkanál', 'ek', 'lžíce', 'lžic'], nl: ['el', 'el'], en: ['tbsp', 'tbsp'] },
+  tsp:    { kind: 'vol', f: 5, sys: 'both', frac: true, a: ['teaspoons', 'teaspoon', 'tsps', 'tsp.', 'tsp', 't', 'theelepels', 'theelepel', 'theel.', 'theel', 'tl.', 'tl', 'TL', 'Teel.', 'Teelöffel', 'cucharaditas', 'cucharadita', 'cucchiaini', 'cucchiaino', 'colheres de chá', 'colher de chá', 'cuillères à café', 'cuillère à café', 'c. à café', 'c.à.c.', 'c.à.c', 'c. à c.', 'c. à c', 'cuil. à café', 'łyżeczki', 'łyżeczka', 'łyżeczek', 'kávéskanál', 'kk', 'lžička', 'lžičky'], nl: ['tl', 'tl'], en: ['tsp', 'tsp'] },
   floz:   { kind: 'vol', f: 29.5735, sys: 'us', a: ['fluid ounces', 'fluid ounce', 'fl. oz.', 'fl. oz', 'fl.oz.', 'fl.oz', 'fl oz'], nl: ['fl oz', 'fl oz'], en: ['fl oz', 'fl oz'] },
   pint:   { kind: 'vol', f: 473.176, sys: 'us', frac: true, a: ['pints', 'pint', 'pt.', 'pt'], nl: ['pint', 'pints'], en: ['pint', 'pints'] },
   quart:  { kind: 'vol', f: 946.353, sys: 'us', frac: true, a: ['quarts', 'quart', 'qt.', 'qt'], nl: ['quart', 'quarts'], en: ['quart', 'quarts'] },
@@ -24,6 +24,7 @@ export const UNITS = {
   l:      { kind: 'vol', f: 1000, sys: 'metric', a: ['liters', 'liter', 'litres', 'litre', 'ltr.', 'ltr', 'l.', 'l', 'L'], nl: ['l', 'l'], en: ['l', 'l'] },
   mg:     { kind: 'mass', f: 0.001, sys: 'metric', a: ['milligrams', 'milligram', 'mg.', 'mg'], nl: ['mg', 'mg'], en: ['mg', 'mg'] },
   g:      { kind: 'mass', f: 1, sys: 'metric', a: ['grammes', 'gramme', 'grams', 'gram', 'gr.', 'gr', 'g.', 'g'], nl: ['g', 'g'], en: ['g', 'g'] },
+  dkg:    { kind: 'mass', f: 10, sys: 'metric', a: ['dkg', 'dag'], nl: ['dkg', 'dkg'], en: ['dkg', 'dkg'] },
   kg:     { kind: 'mass', f: 1000, sys: 'metric', a: ["kilo's", 'kilograms', 'kilogram', 'kilos', 'kilo', 'kg.', 'kg'], nl: ['kg', 'kg'], en: ['kg', 'kg'] },
   cm:     { kind: 'len', f: 1, sys: 'metric', a: ['centimeters', 'centimeter', 'centimetres', 'centimetre', 'cm.', 'cm'], nl: ['cm', 'cm'], en: ['cm', 'cm'] },
   mm:     { kind: 'len', f: 0.1, sys: 'metric', a: ['millimeters', 'millimeter', 'mm.', 'mm'], nl: ['mm', 'mm'], en: ['mm', 'mm'] },
@@ -92,9 +93,9 @@ const DENSITY = [
   [/corn ?starch|corn ?flour|maizena|maïzena|maïszetmeel|maiszetmeel/i, 128],
   [/powdered sugar|icing sugar|confectioners|poedersuiker/i, 120],
   [/brown sugar|bruine suiker|basterdsuiker|rietsuiker|muscovado/i, 213],
-  [/\bsugar|suiker/i, 200],
+  [/\bsugar|suiker|zucker|sucre|azúcar|azucar|zucchero|açúcar/i, 200],
   [/peanut butter|pindakaas/i, 258],
-  [/\bbutter|roomboter|\bboter\b|margarine/i, 227],
+  [/\bbutter|roomboter|\bboter\b|margarine|beurre|mantequilla|\bburro\b|manteiga/i, 227],
   [/shortening/i, 205],
   [/cream cheese|roomkaas|philadelphia/i, 230],
   [/parmesan|parmezaan|pecorino/i, 100],
@@ -119,7 +120,7 @@ const DENSITY = [
   [/sour cream|zure room|crème fraîche|creme fraiche/i, 240],
   [/blueberr|bosbes|raspberr|framboz|berries|bessen/i, 148],
   [/\bsalt\b|\bzout\b/i, 273],
-  [/flour|bloem|\bmeel\b|tarwemeel|zelfrijzend|patentbloem/i, 125],
+  [/flour|bloem|\bmeel\b|tarwemeel|zelfrijzend|patentbloem|\bmehl\b|farine|harina|farina|farinha/i, 125],
 ];
 const SOLID = /butter|boter|margarine|cream cheese|roomkaas|sour cream|zure room|cr[eè]me fra[iî]che|ice cream|kwark|yogh?urt|peanut|pindakaas|creamer/i;
 const LIQUID = /water|milk|melk|cream|room|broth|stock|bouillon|fond|\boil\b|olie|juice|sap|wine|wijn|vinegar|azijn|beer|bier|sauce|saus|syrup|siroop|buttermilk|karnemelk/i;
@@ -293,6 +294,7 @@ export function formatIngredient(line, opts) {
     qty = plainRound(qty);
     if (qty2 != null) qty2 = plainRound(qty2);
   }
+  if (unit === 'dkg') { qty *= 10; qty2 = qty2 != null ? qty2 * 10 : null; unit = 'g'; }  // Hongaarse decagram
   // 1500 g -> 1,5 kg ; 1250 ml -> 1,25 l
   if (unit === 'g' && qty >= 1000) { qty /= 1000; qty2 = qty2 != null ? qty2 / 1000 : null; unit = 'kg'; }
   if (unit === 'ml' && qty >= 1000) { qty /= 1000; qty2 = qty2 != null ? qty2 / 1000 : null; unit = 'l'; }
