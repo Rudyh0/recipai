@@ -47,10 +47,30 @@ def eind_tokens(tok):
 
 def chat(tok, tekst):
     try:
-        ids = tok.apply_chat_template([{"role": "user", "content": tekst}], add_generation_prompt=True)
+        ids = tok.apply_chat_template([{"role": "user", "content": tekst}], add_generation_prompt=True, tokenize=True)
+        if hasattr(ids, "keys"):
+            ids = ids["input_ids"]
+        if ids and isinstance(ids[0], list):
+            ids = ids[0]
     except Exception:  # noqa: BLE001  (model zonder chatsjabloon)
         ids = tok.encode(tekst + "\n\n")
     return tok.convert_ids_to_tokens(ids)
+
+
+TAAL_EN = {"en": "English", "de": "German", "fr": "French", "es": "Spanish", "it": "Italian", "nl": "Dutch"}
+
+
+def vertaal_gemmax(gen, tok, recept, eind):
+    """GemmaX2 is getraind op een vaste vertaalvraag per zin (geen chat)."""
+    regels = regels_van(recept)
+    bron = TAAL_EN[recept["taal"]]
+    prompts = [tok.convert_ids_to_tokens(tok.encode(f"Translate this from {bron} to Dutch:\n{bron}: {t}\nDutch:")) for _, t in regels]
+    t0 = time.time()
+    res = gen.generate_batch(prompts, max_length=300, sampling_topk=1, repetition_penalty=1.05,
+                             include_prompt_in_result=False, end_token=eind, max_batch_size=8)
+    duur = time.time() - t0
+    out = [tok.decode(r.sequences_ids[0], skip_special_tokens=True).strip().split("\n")[0] for r in res]
+    return out, duur, sum(len(r.sequences_ids[0]) for r in res), sum(map(len, prompts))
 
 
 def regels_van(recept):
@@ -137,8 +157,8 @@ def main():
             gen = ctranslate2.Generator(doel, device="cpu", compute_type="int8", intra_threads=os.cpu_count())
             eind = eind_tokens(tok)
             for r in recepten:
-                for modus in a.modus.split(","):
-                    f = vertaal_geheel if modus == "geheel" else vertaal_regels
+                for modus in (["zin"] if "gemmax" in a.hf_id.lower() else a.modus.split(",")):
+                    f = {"geheel": vertaal_geheel, "regel": vertaal_regels, "zin": vertaal_gemmax}[modus]
                     uit, duur, n_uit, n_in = f(gen, tok, r, eind)
                     schrijf(rapport, r, modus, regels_van(r), uit, duur, n_uit, n_in)
     except Exception as e:  # noqa: BLE001
