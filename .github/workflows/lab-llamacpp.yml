@@ -1,0 +1,67 @@
+name: Lab - llama.cpp
+# Lokale taalmodellen (GGUF, 4-bit) via llama.cpp als receptvertaler vergelijken, op een gewone processor.
+on:
+  workflow_dispatch:
+    inputs:
+      modellen:
+        description: 'JSON-lijst "repo|patroon", bijv. ["Qwen/Qwen3-8B-GGUF|Q4_K_M"]'
+        required: true
+permissions:
+  contents: write
+jobs:
+  proef:
+    strategy:
+      fail-fast: false
+      matrix:
+        model: ${{ fromJSON(inputs.modellen) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - name: Schijfruimte vrijmaken
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h / | tail -1
+      - name: llama.cpp ophalen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p /tmp/lc && gh release download --repo ggml-org/llama.cpp --pattern '*bin-ubuntu-x64.zip' -D /tmp/lc
+          cd /tmp/lc && unzip -q ./*.zip && find . -name llama-server -type f
+      - name: Model ophalen
+        env:
+          MODEL: ${{ matrix.model }}
+        run: |
+          pip install --quiet huggingface_hub
+          python3 - <<'PY'
+          import os
+          from huggingface_hub import hf_hub_download, list_repo_files
+          repo, patroon = os.environ["MODEL"].split("|")
+          bestanden = sorted(f for f in list_repo_files(repo) if f.endswith(".gguf") and patroon.lower() in f.lower())
+          print("gevonden:", bestanden)
+          eerste = None
+          for f in bestanden:
+              p = hf_hub_download(repo, f, local_dir="/tmp/model")
+              eerste = eerste or p
+              if "-of-" not in f:
+                  break
+          open("/tmp/model/pad.txt", "w").write(eerste)
+          print("model:", eerste, os.path.getsize(eerste) / 1e9, "GB")
+          PY
+      - name: Proef
+        env:
+          MODEL: ${{ matrix.model }}
+        run: |
+          SERVER="$(find /tmp/lc -name llama-server -type f | head -1)"
+          export LD_LIBRARY_PATH="$(dirname "$SERVER")"
+          "$SERVER" -m "$(cat /tmp/model/pad.txt)" -c 8192 -t "$(nproc)" --port 8090 --jinja > /tmp/server.log 2>&1 &
+          for _ in $(seq 1 120); do curl -sf http://127.0.0.1:8090/health >/dev/null && break; sleep 2; done
+          tail -5 /tmp/server.log
+          naam="$(echo "$MODEL" | tr '/|' '__')"
+          echo "NAAM=$naam" >> "$GITHUB_ENV"
+          python3 lab/llamacpp_proef.py --naam "$MODEL" --poort 8090 --uit "llamacpp-$naam.md"
+      - name: Rapport in de release zetten
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view lab-llm >/dev/null 2>&1 || gh release create lab-llm --title "Lab: taalmodellen als vertaler" --notes "Rapporten." --prerelease
+          [ -f "llamacpp-$NAAM.md" ] && gh release upload lab-llm "llamacpp-$NAAM.md" --clobber || true
