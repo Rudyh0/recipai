@@ -86,15 +86,17 @@ def bouw(ids, uit):
             print(f"OVERGESLAGEN {hf_id}: {e}", flush=True)
             shutil.rmtree(doel, ignore_errors=True)
             continue
-        # Doeltaal-token voor modellen met meerdere doeltalen (bijv. >>nld<<)
-        prefix = ""
+        # Modellen met meerdere doeltalen willen een doeltaal-token voorop (bijv. >>nld<<)
+        doeltokens = []
         readme = os.path.join(doel, "README.md")
         if os.path.exists(readme):
             txt = open(readme, encoding="utf-8", errors="replace").read()
-            if re.search(r">>\w{3}<<", txt) and tgt not in ("en", "nl"):
-                prefix = ">>nld<<" if "nld" in txt else ""
+            if tgt not in ("en", "nl"):
+                doeltokens = sorted(set(re.findall(r">>(\w{3})<<", txt)))
             os.remove(readme)
-        meta = {"hf_id": hf_id, "bron": src, "doel": tgt, "prefix": prefix, "licentie": "CC-BY-4.0 (OPUS-MT, University of Helsinki)"}
+        prefix = ">>nld<<" if "nld" in doeltokens else ""
+        meta = {"hf_id": hf_id, "bron": src, "doel": tgt, "doeltokens": doeltokens, "prefix": prefix,
+                "licentie": "CC-BY-4.0 (OPUS-MT, University of Helsinki)"}
         json.dump(meta, open(os.path.join(doel, "recipai.json"), "w"), indent=1)
 
         # Proeven
@@ -114,7 +116,7 @@ def bouw(ids, uit):
         with tarfile.open(tgz, "w:gz") as t:
             t.add(doel, arcname=naam)
         size = os.path.getsize(tgz)
-        manifest["modellen"].append({"naam": naam, "bron": src, "doel": tgt, "hf_id": hf_id, "prefix": prefix,
+        manifest["modellen"].append({"naam": naam, "bron": src, "doel": tgt, "hf_id": hf_id, "doeltokens": doeltokens,
                                      "bestand": f"{naam}.tar.gz", "grootte": size, "sha256": _sha(tgz)})
         print(f"  ingepakt: {size / 1e6:.1f} MB", flush=True)
         shutil.rmtree(doel)
