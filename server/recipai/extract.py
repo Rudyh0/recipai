@@ -581,7 +581,8 @@ OTHER_RE = re.compile(
     r"tools?\b|equipment|utensil|ustensil|gereedschap|keukengerei|benodigd(?:heden)? materiaal|küchengeräte|tips?\b|tricks?"
     r"|storage|store|leftover|bewaren|bewaartips|aufbewahr|serve with|to serve with|serveer met|substitut|variation|variatie"
     r"|faq|frequently|veelgestelde|nutrition|voedingswaarde|nährwert|notes?\b|why (?:i|you)|related|more recipes|meer recepten"
-    r"|reviews?|comments?|reacties|kommentare|make ahead|freez|invriezen",
+    r"|reviews?|comments?|reacties|kommentare|make ahead|freez|invriezen"
+    r"|helpful products|products? (?:used|mentioned|featured|i (?:use|love))|shop (?:this|the) (?:recipe|post|look)|gadgets?\b",
     re.I,
 )
 PANTRY_RE = re.compile(
@@ -591,7 +592,8 @@ PANTRY_RE = re.compile(
     re.I,
 )
 ING_RE = re.compile(r"^[\W\d_]*(?:de\s+|the\s+|die\s+|les\s+|gli\s+|los\s+)?(?:" + ING_WORDS + r")(?!\w)", re.I)
-STEP_RE = re.compile(r"^[\W\d_]*(?:de\s+|the\s+|die\s+|la\s+|les\s+)?(?:" + STEP_WORDS + r")(?!\w)", re.I)
+STEP_RE = re.compile(r"^[\W\d_]*(?:de\s+|the\s+|die\s+|la\s+|les\s+)?"
+                     r"(?:(?:cooking|baking|recipe|easy|detailed|full|step[- ]by[- ]step)\s+)?(?:" + STEP_WORDS + r")(?!\w)", re.I)
 HEADING_TAGS = {"h1", "h2", "h3", "h4", "h5", "h6", "strong", "b", "p", "div", "span", "dt", "header", "summary", "button", "label"}
 
 
@@ -854,27 +856,57 @@ def _cluster(nodes, index, first):
     return [g for g in groups if g["items"]]
 
 
+_HTAGS = ("h1", "h2", "h3", "h4", "h5", "h6")
+_EDIT = re.compile(r"\s*\[\s*(?:edit|bewerken|bearbeiten|modifier|editar|modifica|edytuj)\s*\]\s*$", re.I)
+
+
+def _kop_van(n):
+    """Het kopje (h1-h6) waar dit element in zit, als dat er is."""
+    p = n
+    for _ in range(4):
+        if p is None:
+            return None
+        if p.tag in _HTAGS:
+            return p
+        p = p.parent
+    return None
+
+
 def _nearest_heading(nodes, i, limit=25):
     for j in range(i - 1, max(-1, i - limit), -1):
         n = nodes[j]
         if n.tag in ("ul", "ol"):
             return ""
-        t = _own_text(n) or (n.text() if n.tag in ("h1", "h2", "h3", "h4", "h5", "h6", "strong", "b") else "")
+        kop = _kop_van(n)
+        t = kop.text() if kop is not None else (_own_text(n) or (n.text() if n.tag in ("strong", "b") else ""))
+        t = _EDIT.sub("", t or "")
         if t and len(t) < 80:
             return t
     return ""
 
 
-def _step_lists_after(nodes, index, ing_list, ingredients):
+def _step_lists_after(nodes, index, ing_list, ingredients, started=False):
+    """Lijsten met zinnen na een gegeven lijst. Met started=True: alleen lijsten die er direct op volgen
+    (een stappenlijst die per onderdeel opgesplitst is: "Saus", "Afwerking"); een nieuw hoofdstuk
+    (h1/h2, "Tips", "Bewaren", ...) of een lap tekst ertussen betekent dat de bereiding klaar is."""
     ing_set = set(ingredients)
     out = []
-    started = False
     gap = 0
-    for i in range(index[id(ing_list)] + 1, len(nodes)):
+    eerste = index[id(ing_list)]
+    einde_lijst = eerste + 1
+    while einde_lijst < len(nodes) and _inside(nodes[einde_lijst], {id(ing_list)}):
+        einde_lijst += 1
+    for i in range(einde_lijst, len(nodes)):
         n = nodes[i]
         if n.tag not in ("ul", "ol"):
             gap += 1
             if started and gap > 40:
+                break
+            if started and n.tag in _HTAGS:
+                t = _EDIT.sub("", n.text())
+                if n.tag in ("h1", "h2") or OTHER_RE.search(t) or ING_RE.search(t) or JUNK_RE.search(t) or STEP_RE.search(t):
+                    break
+            if started and n.tag == "p" and len(n.text()) > 150:
                 break
             continue
         its = _list_items(n)
@@ -884,7 +916,7 @@ def _step_lists_after(nodes, index, ing_list, ingredients):
             continue
         head = _nearest_heading(nodes, i)
         avg = sum(len(x) for x in its) / len(its)
-        if OTHER_RE.search(head) or re.search(r"menu|nav|footer|social|share", n.classes()):
+        if OTHER_RE.search(head) or ING_RE.search(head) or re.search(r"menu|nav|footer|social|share|comment|review|related", n.classes()):
             if started:
                 break
             continue
@@ -984,6 +1016,14 @@ def from_heuristics(root, base_url, meta):
             ing_groups = split_ingredients(rows) or [{"name": "", "items": rows}]
             ingredients = [i for g in ing_groups for i in g["items"]]
     steps = _list_items(step_list) if step_list is not None else []
+    step_groups = []
+    if steps:
+        verder = _step_lists_after(nodes, index, step_list, ingredients + steps, started=True)
+        if verder:
+            head = _nearest_heading(nodes, index[id(step_list)])
+            naam = head.rstrip(":").strip() if head and len(head) < 60 and not STEP_RE.search(head) and not ING_RE.search(head) else ""
+            step_groups = [{"name": naam, "steps": steps}] + verder
+            steps = [x for g in step_groups for x in g["steps"]]
 
     # Geen lijst met stappen? Pak de alinea's onder het kopje "Bereiding".
     if ingredients and not steps:
@@ -1007,7 +1047,6 @@ def from_heuristics(root, base_url, meta):
                     break
 
     # Nog geen stappen? Lijsten met zinnen na de ingrediënten (niet onder "Tips", "Bewaren", ...).
-    step_groups = []
     if ingredients and not steps and ing_list is not None:
         step_groups = _step_lists_after(nodes, index, ing_list, ingredients)
         steps = [x for g in step_groups for x in g["steps"]]
@@ -1288,15 +1327,26 @@ def finalize(r, url, meta):
         r["title"] = clean_line(meta.get("og:title") or meta.get("title") or "")
     # Titels als "Lasagne - Recept | Site" inkorten
     t = r.get("title", "")
-    for sep in (" | ", " – ", " - ", " :: "):
-        if sep in t and len(t) > 30:
-            head, tail = t.rsplit(sep, 1)
-            sn = (r.get("source_name") or "").lower()
-            if len(tail) < 40 and (not sn or tail.lower().strip() in sn or sn in tail.lower() or len(tail.split()) <= 3):
-                t = head.strip()
+    for _ in range(3):
+        voor = t
+        for sep in (" | ", " │ ", " ｜ ", " ¦ ", " – ", " — ", " - ", " :: ", " • ", " · "):
+            if sep in t and len(t) > 30:
+                head, tail = t.rsplit(sep, 1)
+                sn = (r.get("source_name") or "").lower()
+                if len(tail) < 40 and (not sn or tail.lower().strip() in sn or sn in tail.lower() or len(tail.split()) <= 3):
+                    t = head.strip()
+        if t == voor:
+            break
     t = re.sub(r"(?i)\s*[-–|:]\s*(?:recept|recipe|rezept|recette|ricetta|receta)$", "", t).strip() or t
+    if len(t.split()) >= 4:
+        t = re.sub(r"\s+(?:Recipe|Recept|Rezept)$", "", t)  # "Best Banana Bread Recipe" -> "Best Banana Bread"
     r["title"] = t
     r["title"] = r.get("title", "")[:200]
+    # Stappen die zelf al genummerd zijn ("1 Was het vlees", "2 Marineer ..."): het nummer toont de app al
+    for g in r.get("instruction_groups") or []:
+        st = g.get("steps") or []
+        if len(st) >= 2 and all(re.match(rf"{i + 1}\s+[^\W\d_]", x) for i, x in enumerate(st)):
+            g["steps"] = [re.sub(r"^\d+\s+", "", x) for x in st]
     r.setdefault("notes", "")
     for key in ("author", "yield_text", "category", "cuisine", "description"):
         r.setdefault(key, "")

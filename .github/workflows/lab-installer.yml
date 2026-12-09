@@ -21,10 +21,9 @@ jobs:
       - name: Server, nginx en vertaler controleren
         run: |
           set -euxo pipefail
-          # shellcheck disable=SC1091
-          . /etc/recipai/config
+          POORT="$(sudo bash -c '. /etc/recipai/config && echo "$CFG_API_POORT"')"
           systemctl is-active recipai-server
-          curl -fsS "http://127.0.0.1:$CFG_API_POORT/api/status" | tee /tmp/status.json
+          curl -fsS "http://127.0.0.1:$POORT/api/status" | tee /tmp/status.json
           grep -q '"translate": true' /tmp/status.json
           W="curl -fsSk --resolve recipai.test:443:127.0.0.1"
           $W https://recipai.test/api/status
@@ -43,9 +42,8 @@ jobs:
           sudo recipai-update --forceer
           sudo bash install.sh --ja --branch "$GITHUB_REF_NAME"
           sleep 2
-          # shellcheck disable=SC1091
-          . /etc/recipai/config
-          curl -fsS "http://127.0.0.1:$CFG_API_POORT/api/status" | grep -q '"translate": true'
+          POORT="$(sudo bash -c '. /etc/recipai/config && echo "$CFG_API_POORT"')"
+          curl -fsS "http://127.0.0.1:$POORT/api/status" | grep -q '"translate": true'
       - name: Verwijderen
         run: |
           set -euxo pipefail

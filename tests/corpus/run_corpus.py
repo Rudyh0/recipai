@@ -1,15 +1,21 @@
 """Test RecipAI op echte, opgeslagen receptpagina's uit het recipe-scrapers-project.
 
-  python3 tests/corpus/run_corpus.py PAD/NAAR/recipe-scrapers/tests/test_data [aantal] [seed]
+  python3 tests/corpus/run_corpus.py PAD/NAAR/recipe-scrapers/tests/test_data [aantal] [seed] [ronde]
+  python3 tests/corpus/run_corpus.py PAD/NAAR/testcorpus [aantal] [seed] [ronde] --alle-paginas
+
+Met --alle-paginas (voor het live testcorpus uit lab/corpus.py, meerdere pagina's per site) krijgt elke ronde
+nieuwe pagina's: per ronde hoogstens één pagina per site, en geen pagina komt in twee rondes voor.
 """
 import difflib, glob, json, os, random, re, sys, time
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "server"))
 from recipai.extract import extract_recipe  # noqa: E402
 
-root = sys.argv[1]
-n = int(sys.argv[2]) if len(sys.argv) > 2 else 100
-seed = int(sys.argv[3]) if len(sys.argv) > 3 else 2026
-ronde = int(sys.argv[4]) if len(sys.argv) > 4 else 1  # ronde 2 = de volgende 100 sites, enz.
+alle_paginas = "--alle-paginas" in sys.argv
+args = [a for a in sys.argv[1:] if not a.startswith("--")]
+root = args[0]
+n = int(args[1]) if len(args) > 1 else 100
+seed = int(args[2]) if len(args) > 2 else 2026
+ronde = int(args[3]) if len(args) > 3 else 1  # ronde 2 = de volgende 100 sites, enz.
 
 def norm(s):
     s = re.sub(r"\s+", " ", str(s or "")).strip().lower()
@@ -38,18 +44,48 @@ def words_recall(expected, got, page_words=None):
 
 sites = sorted(d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d)))
 random.Random(seed).shuffle(sites)
+
+
+def met_verwachting(site):
+    return [p for p in sorted(glob.glob(os.path.join(root, site, "*.testhtml")))
+            if os.path.exists(p[: -len(".testhtml")] + ".json")]
+
+
+if alle_paginas:
+    # Lagen: eerst de eerste pagina van elke site, dan de tweede, enz. Rondes vullen in die volgorde,
+    # met per ronde elke site hoogstens één keer.
+    per_site = {s: met_verwachting(s) for s in sites}
+    rij = [(s, per_site[s][laag]) for laag in range(max(map(len, per_site.values()), default=0))
+           for s in sites if len(per_site[s]) > laag]
+    rondes, wacht = [], []
+    while rij or wacht:
+        huidig, gezien, rest = [], set(), []
+        for s, p in wacht + rij:
+            if len(huidig) < n and s not in gezien:
+                huidig.append((s, p))
+                gezien.add(s)
+            else:
+                rest.append((s, p))
+        rondes.append(huidig)
+        wacht, rij = [], rest
+        if not huidig:
+            break
+    selectie = rondes[ronde - 1] if ronde <= len(rondes) else []
+    print(f"{sum(map(len, per_site.values()))} pagina's van {len(sites)} sites: {len(rondes)} rondes van hoogstens {n}")
+else:
+    selectie, skip = [], (ronde - 1) * n
+    for site in sites:
+        if len(selectie) >= n: break
+        pages = met_verwachting(site)
+        if not pages: continue
+        if skip:
+            skip -= 1
+            continue
+        selectie.append((site, pages[0]))
+
 rows, lines_out = [], []
-skip = (ronde - 1) * n
-for site in sites:
-    if len(rows) >= n: break
-    pages = sorted(glob.glob(os.path.join(root, site, "*.testhtml")))
-    if not pages: continue
-    page = pages[0]
+for site, page in selectie:
     exp_path = page[: -len(".testhtml")] + ".json"
-    if not os.path.exists(exp_path): continue
-    if skip:
-        skip -= 1
-        continue
     exp = json.load(open(exp_path, encoding="utf-8"))
     html = open(page, encoding="utf-8", errors="replace").read()
     url = exp.get("canonical_url") or f"https://{site}/"
@@ -86,14 +122,14 @@ for site in sites:
     ing_missing = bool(exp_ing) and not on_page(exp_ing)
     note = ("stappen niet in de HTML " if steps_missing else "") + ("ingrediënten niet in de HTML" if ing_missing else "")
     ok = bool(r) and title_ok and (ing >= 0.8 or ing_missing) and (st >= 0.6 or not exp_steps or steps_missing)
-    rows.append(dict(site=site, lang=exp.get("language", "?"), method=(r or {}).get("method", "-"), ok=ok, title_ok=title_ok,
+    rows.append(dict(site=site, page=os.path.basename(page), lang=exp.get("language") or "?", method=(r or {}).get("method", "-"), ok=ok, title_ok=title_ok,
                      ing=round(ing, 2), steps=round(st, 2), n_exp=len(exp_ing), n_got=len(got_ing), ms=round(ms), err=err + (" [" + note.strip() + "]" if note else ""),
                      title=(r or {}).get("title", ""), image=bool((r or {}).get("image"))))
 
 okc = sum(r["ok"] for r in rows)
 print(f"\n{okc}/{len(rows)} recepten goed uitgelezen\n")
 langs = {}
-for r in rows: langs.setdefault(r["lang"].split("-")[0], []).append(r["ok"])
+for r in rows: langs.setdefault((r["lang"] or "?").split("-")[0], []).append(r["ok"])
 print("Per taal:", ", ".join(f"{k} {sum(v)}/{len(v)}" for k, v in sorted(langs.items(), key=lambda x: -len(x[1]))))
 meth = {}
 for r in rows: meth[r["method"]] = meth.get(r["method"], 0) + 1
@@ -102,6 +138,6 @@ print(f"Gemiddeld {sum(r['ms'] for r in rows)/len(rows):.0f} ms per pagina, met 
 print("\nNiet (helemaal) goed:")
 for r in rows:
     if not r["ok"]:
-        print(f"  {r['site']:<28} {r['lang']:<6} {r['method']:<10} titel={'ja' if r['title_ok'] else 'NEE'} ingr={r['ing']} ({r['n_got']}/{r['n_exp']}) stappen={r['steps']} {r['err']}")
+        print(f"  {r['page']:<34} {r['lang']:<6} {r['method']:<10} titel={'ja' if r['title_ok'] else 'NEE'} ingr={r['ing']} ({r['n_got']}/{r['n_exp']}) stappen={r['steps']} {r['err']}")
 json.dump(rows, open("/tmp/corpus_rows.json", "w"), indent=1)
 json.dump(lines_out, open("/tmp/corpus_ingredients.json", "w"), ensure_ascii=False)
