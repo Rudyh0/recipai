@@ -1070,6 +1070,7 @@ function openSettings() {
       seg([['metric', t('units.metric')], ['us', t('units.us')]], state.system, (v) => changeSystem(v))),
     state.status.translate ? h('div', { class: 'set-row' }, h('span', null, t('settings.autoTranslate')),
       seg([['1', t('settings.on')], ['0', t('settings.off')]], getAutoTranslate() ? '1' : '0', (v) => setAutoTranslate(v === '1'))) : null,
+    state.status.translate ? h('p', { class: 'muted small set-note' }, `${t('settings.autoTranslateText')} ${t('settings.translateCredit')}`) : null,
     h('div', { class: 'set-row' }, h('span', null, t('settings.theme')),
       seg([['system', t('settings.theme.system')], ['dark', t('settings.theme.dark')], ['light', t('settings.theme.light')]], getTheme(), (v) => { setTheme(v); persist({ theme: v }); })),
   ];

@@ -8,10 +8,10 @@ Plak de link van een recept en krijg alleen het recept. Geen lange inleiding, ge
 - **Opslaan in je eigen account**, met mapjes in de zijbalk. Recepten sleep je naar een map.
 - **Delen** met een link: de ontvanger ziet meteen het recept, zonder account. WhatsApp en dergelijke tonen een voorvertoning met foto.
 - **Zelf recepten schrijven**, en geïmporteerde recepten bewerken.
-- **Automatisch vertalen**: een Engels, Duits of Italiaans recept staat meteen in het Nederlands, met een knop "Toon origineel". Hoeveelheden en maten worden niet door de vertaler gehaald, zodat omrekenen blijft werken. Vertalen kan via DeepL (gratis sleutel), een eigen LibreTranslate, of de AI-hulp.
+- **Automatisch vertalen, met een eigen vertaler**: een Engels, Frans, Pools of Hongaars recept staat meteen in het Nederlands, met een knop "Toon origineel". De vertaler draait op je eigen server: geen DeepL, Google of AI van anderen, er gaat niets naar buiten. Hoeveelheden en maten gaan niet door de vertaler, zodat omrekenen blijft werken. Zie [De eigen vertaler](#de-eigen-vertaler).
 - Nederlands en Engels, donker en licht thema, werkt op telefoon en computer. Op Android kun je RecipAI installeren en recepten er vanuit je browser naartoe *delen*.
 - Geen link? Plak de tekst van een recept.
-- Optioneel: **AI-hulp** voor pagina's zonder receptgegevens, en om recepten te vertalen (Claude, OpenAI of een eigen model via Ollama).
+- Optioneel: **AI-hulp** voor de zeldzame pagina's zonder herkenbaar recept (Claude, OpenAI of een eigen model via Ollama). Standaard uit; RecipAI heeft het niet nodig.
 
 De vormgeving is die van een AI-chat: een zijbalk met je recepten en mapjes, en in het midden een invoerbalk.
 
@@ -23,10 +23,11 @@ Eén commando, als root of met sudo (Ubuntu 22.04 of nieuwer):
 curl -fsSL https://raw.githubusercontent.com/Rudyh0/recipai/main/install.sh | sudo bash
 ```
 
-De installer vraagt naar het domein (bijvoorbeeld `recipai.rudymedia.nl`), of het via Cloudflare loopt, of bezoekers zelf een account mogen maken, of je AI-hulp wilt en waarmee recepten vertaald moeten worden. Daarna regelt hij:
+De installer vraagt naar het domein (bijvoorbeeld `recipai.rudymedia.nl`), of het via Cloudflare loopt, of bezoekers zelf een account mogen maken, of je AI-hulp wilt en of de eigen vertaler erop moet. Daarna regelt hij:
 
 - nginx en HTTPS (Let's Encrypt, of een eigen certificaat achter Cloudflare in de modus **Full**);
-- de website in `/var/www/recipai` en de server in `/opt/recipai` (alleen Python 3 uit Ubuntu, geen extra pakketten);
+- de website in `/var/www/recipai` en de server in `/opt/recipai` (Python 3 uit Ubuntu; alleen de vertaler krijgt een eigen omgeving in `/opt/recipai/venv` met `ctranslate2` en `sentencepiece`);
+- de taalmodellen van de vertaler in `/var/lib/recipai/modellen`, opgehaald uit de release van RecipAI zelf en gecontroleerd met een SHA-256;
 - de server draait als eigen systeemgebruiker op `127.0.0.1`, afgeschermd met systemd;
 - elke nacht een back-up van de database (14 dagen bewaard);
 - als je wilt: elke 10 minuten de nieuwste versie van GitHub. Wat op `main` staat, staat dus binnen 10 minuten live. Een versie met een fout in de server-code wordt niet neergezet.
@@ -40,7 +41,7 @@ curl -fsSL https://raw.githubusercontent.com/Rudyh0/recipai/main/install.sh | su
   --domein recipai.rudymedia.nl --cloudflare ja --registratie ja --ai uit --ja
 ```
 
-Vertalen met DeepL: `--vertalen deepl --deepl-sleutel ...:fx` (gratis sleutel via [deepl.com/pro-api](https://www.deepl.com/pro-api)). Met een eigen LibreTranslate: `--vertalen libretranslate --libretranslate-url http://127.0.0.1:5000`.
+Zonder vertaler: `--vertalen nee`. De kwaliteit kiest de installer zelf op basis van het geheugen; zelf kiezen kan met `--vertaler-kwaliteit hoog` (vloeiender, ±0,8 GB geheugen) of `snel` (±0,4 GB).
 
 Met AI-hulp via Claude: `--ai anthropic --ai-sleutel sk-ant-...`. Met Ollama op dezelfde server: `--ai openai --ai-url http://127.0.0.1:11434/v1 --ai-model llama3.1`.
 
@@ -62,6 +63,9 @@ sudo recipai wachtwoord iemand@voorbeeld.nl  # nieuw wachtwoord (er is geen mail
 sudo recipai verwijder-gebruiker iemand@voorbeeld.nl
 sudo recipai backup                        # nu meteen een back-up
 sudo recipai logboek                       # meekijken in het logboek
+sudo recipai vertaler                      # welke taalmodellen er zijn
+sudo recipai vertaler haal alles           # alle talen alvast ophalen (anders gebeurt dat zodra nodig)
+sudo recipai vertaal "Faites fondre le beurre."   # de vertaler proberen
 sudo recipai-update                        # nu meteen bijwerken
 ```
 
@@ -81,11 +85,26 @@ server/recipai/      de server (alleen de standaardbibliotheek van Python)
   fetch.py           pagina's veilig ophalen (nooit iets in het eigen netwerk)
   extract.py         het recept uit een pagina halen
   ai.py              optionele AI-hulp
-  translate.py       taal herkennen en vertalen (DeepL, LibreTranslate of AI), met cache
+  translate.py       taal herkennen en een recept vertalen (hoeveelheden blijven buiten de vertaler), met cache
+  vertaler.py        de eigen vertaler: modellen kiezen, laden, ophalen uit de release
+  keukentaal.py      keukentermen, beschermcodes en Nederlandse correcties
   db.py              SQLite: accounts, sessies, mapjes, recepten, gedeelde links
   web.py             de JSON-API en de deelpagina's (/r/<code>)
 install.sh           de installer
 ```
+
+## De eigen vertaler
+
+RecipAI vertaalt met [OPUS-MT](https://github.com/Helsinki-NLP/Opus-MT)-modellen van de Universiteit van Helsinki (licentie CC-BY 4.0), omgezet naar [CTranslate2](https://github.com/OpenNMT/CTranslate2) zodat ze snel op een gewone processor draaien. Alles gebeurt op je eigen server.
+
+- **Route:** de meeste talen gaan eerst naar het Engels en dan naar het Nederlands; daar zijn de beste modellen voor. Welk model per taal het beste werkt is getest (zie `lab/`); modellen die bij het omzetten kapot gingen worden niet gebruikt.
+- **Keukentaal:** een woordenlijst met ruim 400 keukentermen (*all-purpose flour* → bloem, *baking soda* → zuiveringszout, *skillet* → koekenpan) wordt vooraf vastgezet met codes die het model ongemoeid laat, net als maten, temperaturen en breuken. Achteraf corrigeren regels typische fouten (*whisk* → klop, *Lijn een bakplaat* → Bekleed een bakplaat).
+- **Twee meningen:** bij kwaliteit `hoog` vertalen een groot en een klein model elke zin, en per zin wint de vertaling met de beste keukentermen en zonder achtergebleven Engels.
+- **Veilig:** een zin die ontspoort (herhalingen, onzin) of een ongepast woord oplevert krijgt een tweede kans met een ander model; lukt dat niet, dan blijft het origineel staan.
+- **Snel genoeg:** een recept duurt een paar seconden en wordt daarna bewaard; dezelfde vertaling is dan meteen klaar.
+- **Gemeten:** op willekeurige Engelse bereidingszinnen die nooit gebruikt zijn om de regels te maken, kwam 92–94% van de keukentermen goed in het Nederlands terug.
+
+De modellen staan in de release [`vertaalmodellen-v1`](https://github.com/Rudyh0/recipai/releases/tag/vertaalmodellen-v1) van deze repo (gebouwd met de workflow *Lab - vertaalmodellen*). Een andere plek kan met `RECIPAI_MODELLEN_URL`.
 
 Beveiliging in het kort: wachtwoorden met scrypt, sessies in een HttpOnly-cookie, bescherming tegen CSRF, snelheidslimieten op inloggen en uitlezen, een strenge Content-Security-Policy, en de server kan geen adressen in het eigen netwerk ophalen (ook niet via doorverwijzingen).
 
@@ -101,7 +120,11 @@ Tests:
 
 ```bash
 node --test tests/units.test.mjs                 # omrekenen van maten
-cd server && python3 -m unittest tests/test_extract.py   # uitlezen
+cd server && python3 -m unittest tests/test_extract.py tests/test_vertaler.py   # uitlezen en de vertaler
+# met echte modellen:
+python3 -m pip install -r requirements-vertaler.txt
+RECIPAI_MODELLEN=/tmp/modellen python3 -m recipai modellen --haal en-nl gmw-gmw-big de-en fr-en
+RECIPAI_MODELLEN=/tmp/modellen python3 -m unittest tests/test_vertaler_echt.py
 # API end-to-end: zie .github/workflows/test.yml
 ```
 

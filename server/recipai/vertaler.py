@@ -45,7 +45,12 @@ NAAR_EN = {
     "zh": "zh-en", "ko": "ko-en", "ar": "ar-en", "he": "he-en-big", "id": "id-en", "ms": "id-en", "vi": "vi-en",
     "th": "th-en",
 }
-# Niet gebruiken: deze grote modellen bleken bij het omzetten kapot te gaan (geven onzin): it-en-big, el-en-big, ces_slk-en-big.
+# Niet gebruiken: deze grote modellen bleken bij het omzetten kapot te gaan (geven onzin).
+KAPOT = {"it-en-big", "el-en-big", "ces_slk-en-big"}
+
+# Wat de installer meteen ophaalt; de rest komt vanzelf zodra een recept in die taal langskomt.
+KERN = ["en-nl", "gmw-gmw-big", "de-en", "fr-en", "es-en", "it-en", "mul-en"]
+ALLEEN_HOOG = {"gmw-gmw-big"}
 # Rechtstreekse routes die beter bleken dan via het Engels
 DIRECT = {
     ("nl", "en"): {"*": [("nl-en", "")]},
@@ -117,6 +122,11 @@ def zinnen(tekst):
 
 
 # ----------------------------------------------------------------------------- een model
+
+def _lees_json(pad):
+    with open(pad, encoding="utf-8") as f:
+        return json.load(f)
+
 
 def model_map():
     return os.environ.get("RECIPAI_MODELLEN") or "/var/lib/recipai/modellen"
@@ -208,7 +218,7 @@ class Vertaler:
                 meta_p = os.path.join(pad, "recipai.json")
                 if os.path.isfile(meta_p) and os.path.isfile(os.path.join(pad, "model.bin")):
                     try:
-                        gevonden[naam] = self.modellen.get(naam) or Model(pad, json.load(open(meta_p, encoding="utf-8")))
+                        gevonden[naam] = self.modellen.get(naam) or Model(pad, _lees_json(meta_p))
                     except (OSError, ValueError):
                         continue
         with self.lock:
@@ -389,25 +399,30 @@ _MANIFEST = {"t": 0, "data": None}
 
 
 def _manifest():
-    if _MANIFEST["data"] is not None and time.time() - _MANIFEST["t"] < 3600:
+    """Lijst van modellen in de release (een dag lokaal bewaard). Lukt ophalen niet, dan 5 minuten niet opnieuw proberen."""
+    nu = time.time()
+    if _MANIFEST["t"] and nu - _MANIFEST["t"] < (3600 if _MANIFEST["data"] is not None else 300):
         return _MANIFEST["data"]
     lokaal = os.path.join(model_map(), "manifest.json")
     data = None
-    if os.path.exists(lokaal) and time.time() - os.path.getmtime(lokaal) < 86400:
+    if os.path.exists(lokaal) and nu - os.path.getmtime(lokaal) < 86400:
         try:
-            data = json.load(open(lokaal, encoding="utf-8"))
-        except ValueError:
+            data = _lees_json(lokaal)
+        except (OSError, ValueError):
             data = None
     if data is None and _manifest_url():
         try:
             with urllib.request.urlopen(_manifest_url() + "/manifest.json", timeout=20) as r:  # noqa: S310 (vast adres)
                 data = json.loads(r.read().decode("utf-8"))
             os.makedirs(model_map(), exist_ok=True)
-            json.dump(data, open(lokaal, "w", encoding="utf-8"))
+            with open(lokaal, "w", encoding="utf-8") as f:
+                json.dump(data, f)
         except (OSError, ValueError):
-            if os.path.exists(lokaal):
-                data = json.load(open(lokaal, encoding="utf-8"))
-    _MANIFEST.update(t=time.time(), data=data)
+            try:
+                data = _lees_json(lokaal) if os.path.exists(lokaal) else None
+            except (OSError, ValueError):
+                data = None
+    _MANIFEST.update(t=nu, data=data)
     return data
 
 
@@ -440,7 +455,10 @@ def download_model(naam):
                 for lid in t.getmembers():
                     if lid.name.startswith("/") or ".." in lid.name or not (lid.isfile() or lid.isdir()):
                         raise VertaalFout("download_onveilig")
-                t.extractall(uitpak)  # noqa: S202 (gecontroleerd hierboven)
+                if hasattr(tarfile, "data_filter"):
+                    t.extractall(uitpak, filter="data")
+                else:
+                    t.extractall(uitpak)  # noqa: S202 (gecontroleerd hierboven)
             shutil.rmtree(doel, ignore_errors=True)
             os.replace(os.path.join(uitpak, naam), doel)
         finally:

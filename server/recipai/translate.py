@@ -1,11 +1,5 @@
-"""Recepten vertalen.
-
-Standaard met de eigen vertaler van RecipAI (vertaler.py): draait helemaal op je eigen server.
-Alleen als je dat zelf wilt kan het ook anders (RECIPAI_TRANSLATE):
-  - deepl:          RECIPAI_DEEPL_KEY=...
-  - libretranslate: RECIPAI_LIBRETRANSLATE_URL=http://127.0.0.1:5000 (sleutel optioneel)
-  - ai:             de AI-hulp uit ai.py
-  - uit:            niet vertalen
+"""Recepten vertalen met de eigen vertaler van RecipAI (vertaler.py): draait helemaal op je eigen server,
+zonder diensten van anderen. Uitzetten kan met RECIPAI_TRANSLATE=uit.
 
 Hoeveelheden en eenheden aan het begin van een ingrediënt worden nooit naar de vertaler gestuurd:
 "2 cups flour" wordt "2 cups" + "flour" -> "2 cups bloem". Zo blijft omrekenen werken.
@@ -16,8 +10,6 @@ import json
 import os
 import re
 
-from . import ai
-from .fetch import fetch_json_api
 from .vertaler import VERTALER, VertaalFout
 
 # ----------------------------------------------------------------------------- taal herkennen
@@ -111,111 +103,28 @@ class TranslateError(Exception):
 
 
 def provider():
+    """De eigen vertaler, tenzij uitgezet (RECIPAI_TRANSLATE=uit) of niet geïnstalleerd."""
     p = (os.environ.get("RECIPAI_TRANSLATE") or "lokaal").strip().lower()
-    if p in ("uit", "off", "nee", "none"):
+    if p in ("uit", "off", "nee", "none", "0"):
         return None
-    if p == "deepl" and os.environ.get("RECIPAI_DEEPL_KEY"):
-        return "deepl"
-    if p in ("libretranslate", "libre") and os.environ.get("RECIPAI_LIBRETRANSLATE_URL"):
-        return "libretranslate"
-    if p == "ai" and ai.enabled():
-        return "ai"
-    if VERTALER.beschikbaar():
-        return "lokaal"
-    return None
+    return "lokaal" if VERTALER.beschikbaar() else None
 
 
 def enabled():
     return provider() is not None
 
 
-def _deepl(texts, target, source=None):
-    key = os.environ["RECIPAI_DEEPL_KEY"].strip()
-    base = os.environ.get("RECIPAI_DEEPL_URL") or ("https://api-free.deepl.com" if key.endswith(":fx") else "https://api.deepl.com")
-    out = []
-    for i in range(0, len(texts), 50):
-        chunk = texts[i:i + 50]
-        payload = {"text": chunk, "target_lang": {"en": "EN-GB"}.get(target, target.upper()),
-                   "preserve_formatting": True, "context": "A cooking recipe: ingredients and preparation steps."}
-        if source:
-            payload["source_lang"] = source.upper()
-        data = fetch_json_api(base.rstrip("/") + "/v2/translate", payload, {"Authorization": f"DeepL-Auth-Key {key}"})
-        out.extend(t["text"] for t in data["translations"])
-    return out
-
-
-def _libre(texts, target, source=None):
-    url = os.environ["RECIPAI_LIBRETRANSLATE_URL"].rstrip("/") + "/translate"
-    key = os.environ.get("RECIPAI_LIBRETRANSLATE_KEY", "")
-    out = []
-    for i in range(0, len(texts), 40):
-        chunk = texts[i:i + 40]
-        payload = {"q": chunk, "source": source or "auto", "target": target, "format": "text"}
-        if key:
-            payload["api_key"] = key
-        data = fetch_json_api(url, payload, {})
-        tr = data.get("translatedText")
-        out.extend(tr if isinstance(tr, list) else [tr])
-    return out
-
-
-def _ai(texts, target, source=None):
-    target_name = {"nl": "Dutch", "en": "English"}.get(target, target)
-    system = (f"Translate each string in the JSON array into natural {target_name} as used in home cooking. "
-              "Keep numbers, fractions, temperatures and measurement units unchanged. "
-              "Reply with ONLY a JSON array of the same length, in the same order.")
-    out = []
-    for i in range(0, len(texts), 60):
-        chunk = texts[i:i + 60]
-        raw = ai._chat(system, json.dumps(chunk, ensure_ascii=False), max_tokens=8000)  # noqa: SLF001
-        m = re.search(r"\[.*\]", raw, re.S)
-        try:
-            arr = json.loads(m.group(0)) if m else None
-        except ValueError:
-            arr = None
-        if not isinstance(arr, list) or len(arr) != len(chunk):
-            raise TranslateError("ai_bad_output")
-        out.extend(str(x) for x in arr)
-    return out
-
-
 def translate_items(items, target, source=None):
-    """items: lijst van (soort, tekst). Soort helpt de eigen vertaler het beste model te kiezen."""
-    p = provider()
-    if not p:
+    """items: lijst van (soort, tekst). Soort helpt de vertaler het beste model te kiezen."""
+    if not provider():
         raise TranslateError("translate_disabled")
-    if p == "lokaal":
-        try:
-            return VERTALER.vertaal(items, source or "mul", target)
-        except VertaalFout as e:
-            raise TranslateError(f"translate_failed: {e}") from e
-        except Exception as e:  # noqa: BLE001
-            raise TranslateError(f"translate_failed: {e}") from e
-    return translate_texts([t for _, t in items], target, source)
-
-
-def translate_texts(texts, target, source=None):
-    p = provider()
-    if not p:
-        raise TranslateError("translate_disabled")
-    if not texts:
-        return []
     try:
-        if p == "lokaal":
-            res = VERTALER.vertaal([("tekst", t) for t in texts], source or "mul", target)
-        elif p == "deepl":
-            res = _deepl(texts, target, source)
-        elif p == "libretranslate":
-            res = _libre(texts, target, source)
-        else:
-            res = _ai(texts, target, source)
-    except TranslateError:
-        raise
+        res = VERTALER.vertaal(items, source or "mul", target)
     except VertaalFout as e:
         raise TranslateError(f"translate_failed: {e}") from e
     except Exception as e:  # noqa: BLE001
         raise TranslateError(f"translate_failed: {e}") from e
-    if len(res) != len(texts):
+    if len(res) != len(items):
         raise TranslateError("translate_bad_output")
     return res
 

@@ -109,25 +109,3 @@ def extract_with_ai(page_text, url="", title_hint=""):
         return None
     r["method"] = "ai"
     return r
-
-
-LANG_NAMES = {"nl": "Dutch", "en": "English"}
-
-
-def translate_recipe(recipe, lang):
-    target = LANG_NAMES.get(lang, "English")
-    keep = {k: recipe.get(k) for k in ("title", "description", "yield_text", "ingredient_groups", "instruction_groups", "notes")}
-    system = (
-        f"Translate this recipe JSON into natural, idiomatic {target} as used in home cooking. "
-        "Keep the exact same JSON structure and keys, and the same number of items and steps. "
-        "Keep all numbers, fractions and measurement units exactly as they are (do not convert units). "
-        "Reply with ONLY the JSON object."
-    )
-    obj = _json_from(_chat(system, json.dumps(keep, ensure_ascii=False), max_tokens=6000))
-    merged = dict(recipe)
-    for k in keep:
-        if k in obj:
-            merged[k] = obj[k]
-    out = sanitize_recipe(merged)
-    out["translated_to"] = lang
-    return out

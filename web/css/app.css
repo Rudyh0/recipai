@@ -607,3 +607,5 @@ body.share-page { overflow: auto; }
   .step.done { opacity: 1; }
   .recipe { animation: none; }
 }
+
+.set-note { margin: -6px 0 10px; line-height: 1.45; }

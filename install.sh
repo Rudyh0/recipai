@@ -15,6 +15,7 @@
 #    - HTTPS: via Let's Encrypt, of met een eigen certificaat achter Cloudflare
 #    - maakt elke nacht een back-up van de database (14 dagen bewaard)
 #    - haalt (als je wilt) elke 10 minuten zelf nieuwe versies op van GitHub
+#    - vertaalt recepten met een eigen vertaler op deze server (geen DeepL, Google of AI van anderen)
 #
 #  Samen met "... en de Duitse streken" en Marble Tycoon op één server:
 #    - alle namen beginnen met recipai (mappen, diensten, nginx-bestanden, gebruiker)
@@ -37,10 +38,11 @@
 #    --ai-url URL           alleen bij openai: adres van een OpenAI-compatibele API
 #                           (bijv. http://127.0.0.1:11434/v1 voor Ollama)
 #    --ai-model NAAM        model (standaard: claude-haiku-5-5 of gpt-4o-mini)
-#    --vertalen deepl|libretranslate|ai|uit
-#                           recepten in een andere taal automatisch vertalen
-#    --deepl-sleutel S      sleutel van DeepL (gratis aan te maken op deepl.com/pro-api)
-#    --libretranslate-url U adres van een eigen LibreTranslate, bijv. http://127.0.0.1:5000
+#    --vertalen ja|nee      recepten in een andere taal vertalen met de eigen vertaler
+#                           (draait op deze server zelf; haalt eenmalig ±0,6 GB taalmodellen op)
+#    --vertaler-kwaliteit hoog|snel
+#                           hoog: vloeiender Nederlands, ±0,8 GB geheugen; snel: ±0,4 GB
+#                           (standaard kiest de installer op basis van het geheugen)
 #    --branch NAAM          GitHub-branch (standaard: main)
 #    --ja                   geen vragen stellen, standaardwaarden gebruiken
 #    --verwijder            RecipAI weer verwijderen
@@ -65,6 +67,7 @@ UPDATE_BIN="/usr/local/bin/$NAAM-update"
 BEHEER_BIN="/usr/local/bin/$NAAM"
 DATA_DIR="/var/lib/$NAAM"
 BACKUP_DIR="/var/backups/$NAAM"
+VENV_DIR="/opt/$NAAM/venv"
 DIENST_GEBRUIKER="$NAAM"
 EERSTE_POORT=8820
 # Andere apps op deze server (alleen lezen, nooit wijzigen)
@@ -127,7 +130,7 @@ normaliseer_jn() {
 
 DOMEIN=""; CLOUDFLARE=""; EMAIL=""; EMAIL_GEZET=0; AUTOUPDATE=""; BRANCH=""; ALLES_JA=0; VERWIJDER=0
 REGISTRATIE=""; AI=""; AI_SLEUTEL=""; AI_SLEUTEL_GEZET=0; AI_URL=""; AI_MODEL=""
-VERTALEN=""; DEEPL_SLEUTEL=""; LIBRE_URL=""; LIBRE_SLEUTEL=""
+VERTALEN=""; KWALITEIT=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -141,13 +144,13 @@ while [ $# -gt 0 ]; do
     --ai-url) AI_URL="${2:-}"; shift ;;
     --ai-model) AI_MODEL="${2:-}"; shift ;;
     --vertalen) VERTALEN="${2:-}"; shift ;;
-    --deepl-sleutel|--deepl-key) DEEPL_SLEUTEL="${2:-}"; shift ;;
-    --libretranslate-url) LIBRE_URL="${2:-}"; shift ;;
-    --libretranslate-sleutel) LIBRE_SLEUTEL="${2:-}"; shift ;;
+    --vertaler-kwaliteit) KWALITEIT="${2:-}"; shift ;;
+    --deepl-sleutel|--deepl-key|--libretranslate-url|--libretranslate-sleutel)
+      let_op "$1 wordt niet meer gebruikt: RecipAI vertaalt zelf, zonder diensten van anderen."; shift ;;
     --branch) BRANCH="${2:-}"; shift ;;
     --ja|--yes|-y) ALLES_JA=1 ;;
     --verwijder|--uninstall) VERWIJDER=1 ;;
-    -h|--help) sed -n '2,51p' "$0" 2>/dev/null || true; exit 0 ;;
+    -h|--help) awk 'NR == 1 { next } /^set -euo pipefail/ { exit } { print }' "$0" 2>/dev/null || true; exit 0 ;;
     *) fout "Onbekende optie: $1 (zie --help)" ;;
   esac
   shift
@@ -159,6 +162,18 @@ case "$AI" in
   ollama) AI="openai" ;;
   uit|nee|off|none|geen) AI="uit" ;;
   *) fout "--ai moet anthropic, openai of uit zijn" ;;
+esac
+
+case "$VERTALEN" in
+  "") ;;
+  j|J|ja|Ja|y|yes|aan|lokaal|eigen) VERTALEN="ja" ;;
+  deepl|libretranslate|libre|ai) info "--vertalen $VERTALEN: RecipAI vertaalt nu zelf, met de eigen vertaler op deze server."; VERTALEN="ja" ;;
+  n|N|nee|Nee|no|uit|off|geen) VERTALEN="nee" ;;
+  *) fout "--vertalen moet ja of nee zijn" ;;
+esac
+case "$KWALITEIT" in
+  ""|hoog|snel) ;;
+  *) fout "--vertaler-kwaliteit moet hoog of snel zijn" ;;
 esac
 
 # ------------------------------------------------------------------ controles
@@ -212,6 +227,7 @@ if [ "$VERWIJDER" = 1 ]; then
     userdel "$DIENST_GEBRUIKER" >/dev/null 2>&1 || true
     ok "Accounts en recepten verwijderd."
   else
+    rm -rf "$DATA_DIR/modellen"
     info "De database blijft staan in $DATA_DIR."
   fi
   rm -f "/etc/nginx/sites-enabled/$NAAM" "$NGINX_SITE"
@@ -247,11 +263,9 @@ if [ -f "$ENV_FILE" ]; then
   OUD_AI_URL="$(sed -n 's/^RECIPAI_AI_URL=//p' "$ENV_FILE" | head -n 1)"
   OUD_AI_MODEL="$(sed -n 's/^RECIPAI_AI_MODEL=//p' "$ENV_FILE" | head -n 1)"
   OUD_VERTALEN="$(sed -n 's/^RECIPAI_TRANSLATE=//p' "$ENV_FILE" | head -n 1)"
-  OUD_DEEPL="$(sed -n 's/^RECIPAI_DEEPL_KEY=//p' "$ENV_FILE" | head -n 1)"
-  OUD_LIBRE_URL="$(sed -n 's/^RECIPAI_LIBRETRANSLATE_URL=//p' "$ENV_FILE" | head -n 1)"
-  OUD_LIBRE_SLEUTEL="$(sed -n 's/^RECIPAI_LIBRETRANSLATE_KEY=//p' "$ENV_FILE" | head -n 1)"
+  OUD_KWALITEIT="$(sed -n 's/^RECIPAI_VERTALER_KWALITEIT=//p' "$ENV_FILE" | head -n 1)"
 fi
-OUD_VERTALEN="${OUD_VERTALEN:-}"; OUD_DEEPL="${OUD_DEEPL:-}"; OUD_LIBRE_URL="${OUD_LIBRE_URL:-}"; OUD_LIBRE_SLEUTEL="${OUD_LIBRE_SLEUTEL:-}"
+OUD_VERTALEN="${OUD_VERTALEN:-}"; OUD_KWALITEIT="${OUD_KWALITEIT:-}"
 
 # ------------------------------------------------------------------ vragen
 
@@ -313,7 +327,7 @@ if [ -z "$AI" ]; then
   elif [ "$ALLES_JA" = 1 ] || [ "$HEEFT_TTY" = 0 ]; then
     AI="uit"
   else
-    info "Optioneel: AI-hulp voor pagina's zonder receptgegevens, en om recepten te vertalen."
+    info "Optioneel: AI-hulp voor pagina's zonder receptgegevens (vertalen doet RecipAI zelf)."
     info "Zonder AI werkt RecipAI met vrijwel alle grote receptensites."
     if ja_nee "AI-hulp aanzetten?" "n"; then
       case "$(vraag "Welke AI? anthropic (Claude) of openai (ook voor Ollama, Mistral, Groq, OpenRouter)" "anthropic")" in
@@ -342,40 +356,38 @@ if [ "$AI" != "uit" ]; then
 fi
 ok "AI-hulp: $AI${AI_MODEL:+ ($AI_MODEL)}"
 
-# Vertalen: recepten in een andere taal automatisch naar het Nederlands
-case "$VERTALEN" in
-  ""|deepl|libretranslate|ai|uit) ;;
-  libre) VERTALEN="libretranslate" ;;
-  nee|off|geen) VERTALEN="uit" ;;
-  *) fout "--vertalen moet deepl, libretranslate, ai of uit zijn" ;;
-esac
-[ -n "$DEEPL_SLEUTEL" ] || DEEPL_SLEUTEL="$OUD_DEEPL"
-[ -n "$LIBRE_URL" ] || LIBRE_URL="$OUD_LIBRE_URL"
-[ -n "$LIBRE_SLEUTEL" ] || LIBRE_SLEUTEL="$OUD_LIBRE_SLEUTEL"
+# Vertalen: met de eigen vertaler, helemaal op deze server (taalmodellen van OPUS-MT, CC-BY 4.0)
+GEHEUGEN_MB="$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo 2>/dev/null || true)"
+GEHEUGEN_MB="${GEHEUGEN_MB:-0}"
 if [ -z "$VERTALEN" ]; then
   if [ -n "$OUD_VERTALEN" ]; then
-    VERTALEN="$OUD_VERTALEN"
+    if [ "$OUD_VERTALEN" = "uit" ]; then VERTALEN="nee"; else VERTALEN="ja"; fi
   elif [ "$ALLES_JA" = 1 ] || [ "$HEEFT_TTY" = 0 ]; then
-    if [ -n "$DEEPL_SLEUTEL" ]; then VERTALEN="deepl"; elif [ "$AI" != "uit" ]; then VERTALEN="ai"; else VERTALEN="uit"; fi
+    if [ "$GEHEUGEN_MB" -ge 1500 ]; then VERTALEN="ja"; else VERTALEN="nee"; fi
   else
-    info "Recepten in een andere taal kan RecipAI automatisch naar het Nederlands vertalen (maten blijven gelijk)."
-    info "Aanrader: DeepL. Een gratis sleutel (500.000 tekens per maand) maak je aan op https://www.deepl.com/pro-api"
-    STANDAARD_V="deepl"; [ "$AI" != "uit" ] && STANDAARD_V="ai"
-    VERTALEN="$(vraag "Vertalen met deepl, libretranslate, ai of uit?" "$STANDAARD_V")"
+    info "RecipAI kan recepten in een andere taal naar het Nederlands vertalen. Dat doet een eigen vertaler"
+    info "op deze server: geen DeepL, Google of AI van anderen. Maten en hoeveelheden blijven gelijk."
+    info "De installer haalt daarvoor eenmalig ±0,6 GB aan taalmodellen op; minder gangbare talen volgen vanzelf."
+    STANDAARD_V="j"
+    [ "$GEHEUGEN_MB" -lt 1500 ] && STANDAARD_V="n"
+    if ja_nee "Eigen vertaler installeren?" "$STANDAARD_V"; then VERTALEN="ja"; else VERTALEN="nee"; fi
   fi
 fi
-if [ "$VERTALEN" = "deepl" ] && [ -z "$DEEPL_SLEUTEL" ]; then
-  DEEPL_SLEUTEL="$(vraag_geheim "Sleutel van DeepL (wordt niet getoond)")"
-  [ -n "$DEEPL_SLEUTEL" ] || { let_op "Geen DeepL-sleutel; vertalen blijft uit."; VERTALEN="uit"; }
+VERTALER_MAX=3
+if [ "$VERTALEN" = "ja" ]; then
+  [ -n "$KWALITEIT" ] || KWALITEIT="$OUD_KWALITEIT"
+  if [ -z "$KWALITEIT" ]; then
+    if [ "$GEHEUGEN_MB" -ge 3500 ]; then KWALITEIT="hoog"; else KWALITEIT="snel"; fi
+  fi
+  if [ "$GEHEUGEN_MB" -ge 6000 ]; then VERTALER_MAX=4; elif [ "$GEHEUGEN_MB" -lt 1500 ]; then VERTALER_MAX=2; fi
+  if [ "$GEHEUGEN_MB" -gt 0 ] && [ "$GEHEUGEN_MB" -lt 1500 ]; then
+    let_op "Deze server heeft ${GEHEUGEN_MB} MB geheugen; de vertaler gebruikt daar ±400 MB van."
+  fi
+  ok "Eigen vertaler: ja (kwaliteit $KWALITEIT)"
+else
+  KWALITEIT="${KWALITEIT:-snel}"
+  ok "Eigen vertaler: nee"
 fi
-if [ "$VERTALEN" = "libretranslate" ] && [ -z "$LIBRE_URL" ]; then
-  LIBRE_URL="$(vraag "Adres van LibreTranslate" "http://127.0.0.1:5000")"
-fi
-if [ "$VERTALEN" = "ai" ] && [ "$AI" = "uit" ]; then
-  let_op "Vertalen met AI kan alleen als de AI-hulp aanstaat; vertalen blijft uit."
-  VERTALEN="uit"
-fi
-ok "Automatisch vertalen: $VERTALEN"
 
 if [ -z "$AUTOUPDATE" ]; then
   if ja_nee "Nieuwe versies automatisch van GitHub halen (elke 10 minuten)?" "j"; then AUTOUPDATE="ja"; else AUTOUPDATE="nee"; fi
@@ -394,6 +406,10 @@ python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' \
   || fout "RecipAI heeft Python 3.10 of nieuwer nodig (gevonden: $(python3 -V 2>&1)). Gebruik Ubuntu 22.04 of nieuwer."
 python3 -c 'import sqlite3, ssl, hashlib; hashlib.scrypt(b"x", salt=b"y", n=2, r=1, p=1)' 2>/dev/null \
   || fout "De Python van deze server mist sqlite3, ssl of scrypt."
+if [ "$VERTALEN" = "ja" ] && ! apt-get install "${APT_OPTS[@]}" python3-venv >/dev/null; then
+  let_op "python3-venv installeren lukte niet; vertalen blijft uit."
+  VERTALEN="nee"
+fi
 ok "git, rsync, curl, UFW, $(python3 -V 2>&1)"
 
 if ! command -v nginx >/dev/null 2>&1; then
@@ -464,6 +480,8 @@ mkdir -p "$CONFIG_DIR"
   printf 'CFG_DIENST_DIR=%q\n' "$DIENST_DIR"
   printf 'CFG_DATA_DIR=%q\n' "$DATA_DIR"
   printf 'CFG_API_POORT=%q\n' "$API_POORT"
+  printf 'CFG_VENV_DIR=%q\n' "$VENV_DIR"
+  printf 'CFG_KWALITEIT=%q\n' "$KWALITEIT"
 } > "$CONFIG"
 chmod 600 "$CONFIG"
 
@@ -478,10 +496,14 @@ umask 077
     [ -n "$AI_URL" ] && echo "RECIPAI_AI_URL=$AI_URL"
     [ -n "$AI_MODEL" ] && echo "RECIPAI_AI_MODEL=$AI_MODEL"
   fi
-  echo "RECIPAI_TRANSLATE=$VERTALEN"
-  [ -n "$DEEPL_SLEUTEL" ] && echo "RECIPAI_DEEPL_KEY=$DEEPL_SLEUTEL"
-  [ -n "$LIBRE_URL" ] && echo "RECIPAI_LIBRETRANSLATE_URL=$LIBRE_URL"
-  [ -n "$LIBRE_SLEUTEL" ] && echo "RECIPAI_LIBRETRANSLATE_KEY=$LIBRE_SLEUTEL"
+  if [ "$VERTALEN" = "ja" ]; then
+    echo "RECIPAI_TRANSLATE=lokaal"
+    echo "RECIPAI_MODELLEN=$DATA_DIR/modellen"
+    echo "RECIPAI_VERTALER_KWALITEIT=$KWALITEIT"
+    echo "RECIPAI_VERTALER_MAX=$VERTALER_MAX"
+  else
+    echo "RECIPAI_TRANSLATE=uit"
+  fi
 } > "$ENV_FILE"
 umask 022
 chmod 600 "$ENV_FILE"
@@ -539,6 +561,22 @@ if ! diff -rq "$BRON/server/recipai" "$DIENST/recipai" >/dev/null 2>&1; then
     echo "Server herstart."
   fi
 fi
+
+# De eigen vertaler: nieuwe versies van zijn onderdelen installeren als de lijst veranderd is.
+VENV="${CFG_VENV_DIR:-/opt/recipai/venv}"
+EISEN="$BRON/server/requirements-vertaler.txt"
+if [ -x "$VENV/bin/pip" ] && [ -f "$EISEN" ]; then
+  eisen_h="$(sha256sum "$EISEN" | cut -d ' ' -f 1)"
+  if [ "$eisen_h" != "$(cat "$VENV/.eisen" 2>/dev/null || true)" ]; then
+    if PIP_ROOT_USER_ACTION=ignore "$VENV/bin/pip" install -q --disable-pip-version-check --no-cache-dir --only-binary=:all: -r "$EISEN"; then
+      echo "$eisen_h" > "$VENV/.eisen"
+      if systemctl is-active --quiet recipai-server 2>/dev/null; then systemctl restart recipai-server; fi
+      echo "Vertaler bijgewerkt."
+    else
+      echo "Let op: de vertaler bijwerken lukte niet; de vorige versie blijft draaien." >&2
+    fi
+  fi
+fi
 echo "RecipAI bijgewerkt naar $(git -C "$BRON" rev-parse --short HEAD)."
 UPDATE_SCRIPT
 chmod 755 "$UPDATE_BIN"
@@ -552,18 +590,35 @@ cat > "$BEHEER_BIN" <<'BEHEER'
 #   sudo recipai verwijder-gebruiker iemand@x.nl
 #   sudo recipai backup                     nu meteen een back-up
 #   sudo recipai logboek                    meekijken in het logboek van de server
+#   sudo recipai vertaler                   welke taalmodellen de vertaler heeft
+#   sudo recipai vertaler haal alles        alle talen alvast ophalen (anders: zodra nodig)
+#   sudo recipai vertaal "Une phrase."      de vertaler proberen
 set -euo pipefail
 # shellcheck disable=SC1091
 . /etc/recipai/config
 DB="$CFG_DATA_DIR/recipai.db"
-run() { cd "$CFG_DIENST_DIR" && runuser -u recipai -- python3 -m recipai "$@"; }
+PY="${CFG_VENV_DIR:-/opt/recipai/venv}/bin/python3"
+[ -x "$PY" ] || PY="/usr/bin/python3"
+run() {
+  cd "$CFG_DIENST_DIR" && runuser -u recipai -- env RECIPAI_MODELLEN="$CFG_DATA_DIR/modellen" \
+    RECIPAI_VERTALER_KWALITEIT="${CFG_KWALITEIT:-hoog}" "$PY" -m recipai "$@"
+}
 case "${1:-}" in
   gebruikers|users) run gebruikers --db "$DB" ;;
   wachtwoord|password) [ -n "${2:-}" ] || { echo "Gebruik: recipai wachtwoord EMAIL"; exit 1; }; run wachtwoord --db "$DB" --email "$2" ;;
   verwijder-gebruiker) [ -n "${2:-}" ] || { echo "Gebruik: recipai verwijder-gebruiker EMAIL"; exit 1; }; run verwijder-gebruiker --db "$DB" --email "$2" ;;
   backup) systemctl start recipai-backup.service && find /var/backups/recipai -name "recipai-*.db" -newermt "-5 minutes" ;;
   logboek|log) journalctl -u recipai-server -f ;;
-  *) sed -n '3,8p' "$0" ;;
+  vertaler|modellen)
+    if [ "${2:-}" = "haal" ]; then
+      shift 2
+      [ $# -gt 0 ] || set -- kern
+      run modellen --haal "$@"
+    else
+      run modellen
+    fi ;;
+  vertaal) shift; run vertaal "$@" ;;
+  *) sed -n '3,10p' "$0" ;;
 esac
 BEHEER
 chmod 755 "$BEHEER_BIN"
@@ -579,6 +634,43 @@ if ! id -u "$DIENST_GEBRUIKER" >/dev/null 2>&1; then
   useradd --system --home-dir "$DATA_DIR" --no-create-home --shell /usr/sbin/nologin "$DIENST_GEBRUIKER"
 fi
 install -d -m 700 -o "$DIENST_GEBRUIKER" -g "$DIENST_GEBRUIKER" "$DATA_DIR" "$BACKUP_DIR"
+
+# De eigen vertaler: een eigen Python-omgeving met ctranslate2 en sentencepiece, plus de taalmodellen
+# (OPUS-MT van de Universiteit van Helsinki, omgezet en gecontroleerd in de release van RecipAI zelf).
+PY_BIN="/usr/bin/python3"
+VERTALER_OK=0
+if [ "$VERTALEN" = "ja" ]; then
+  stap "Eigen vertaler"
+  EISEN="$BRON_DIR/server/requirements-vertaler.txt"
+  SYS_PY="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+  VENV_PY="$("$VENV_DIR/bin/python3" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || true)"
+  if [ "$VENV_PY" != "$SYS_PY" ]; then
+    rm -rf "$VENV_DIR"
+    python3 -m venv "$VENV_DIR" || let_op "Een eigen Python-omgeving maken lukte niet."
+  fi
+  if [ -x "$VENV_DIR/bin/pip" ] && PIP_ROOT_USER_ACTION=ignore "$VENV_DIR/bin/pip" install -q --disable-pip-version-check \
+       --no-cache-dir --only-binary=:all: -r "$EISEN" \
+     && "$VENV_DIR/bin/python3" -c 'import ctranslate2, sentencepiece' >/dev/null 2>&1; then
+    sha256sum "$EISEN" | cut -d ' ' -f 1 > "$VENV_DIR/.eisen"
+    VERTALER_OK=1
+    PY_BIN="$VENV_DIR/bin/python3"
+    ok "Vertaler geïnstalleerd in $VENV_DIR"
+  else
+    let_op "De onderdelen van de vertaler installeren lukte niet; RecipAI werkt gewoon, alleen zonder vertalen."
+  fi
+fi
+if [ "$VERTALER_OK" = 1 ]; then
+  install -d -m 700 -o "$DIENST_GEBRUIKER" -g "$DIENST_GEBRUIKER" "$DATA_DIR/modellen"
+  KERN_ARGS=(--haal kern)
+  [ "$KWALITEIT" = "snel" ] && KERN_ARGS+=(--snel)
+  info "Taalmodellen ophalen (eenmalig, dit duurt even)..."
+  if (cd "$DIENST_DIR" && runuser -u "$DIENST_GEBRUIKER" -- env RECIPAI_MODELLEN="$DATA_DIR/modellen" \
+        "$PY_BIN" -m recipai modellen "${KERN_ARGS[@]}") 2>&1 | sed 's/^/  /'; then
+    ok "Taalmodellen in $DATA_DIR/modellen (minder gangbare talen volgen vanzelf)"
+  else
+    let_op "Niet alle taalmodellen zijn opgehaald; de server haalt ze later zelf op zodra ze nodig zijn."
+  fi
+fi
 cat > "/etc/systemd/system/$NAAM-server.service" <<UNIT
 [Unit]
 Description=RecipAI: recepten uitlezen, accounts en delen
@@ -592,7 +684,7 @@ WorkingDirectory=$DIENST_DIR
 EnvironmentFile=-$ENV_FILE
 Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=PYTHONUNBUFFERED=1
-ExecStart=/usr/bin/python3 -m recipai serveer --db $DATA_DIR/recipai.db --adres 127.0.0.1 --poort $API_POORT
+ExecStart=$PY_BIN -m recipai serveer --db $DATA_DIR/recipai.db --adres 127.0.0.1 --poort $API_POORT
 Restart=on-failure
 RestartSec=3
 UMask=0077
@@ -653,7 +745,7 @@ done
 if [ "$DIENST_OK" = 1 ]; then
   ok "Server draait (poort $API_POORT, alleen intern bereikbaar)"
   if printf '%s' "$STATUS" | grep -q '"ai": true'; then ok "AI-hulp staat aan"; fi
-  if printf '%s' "$STATUS" | grep -q '"translate": true'; then ok "Automatisch vertalen staat aan ($VERTALEN)"; fi
+  if printf '%s' "$STATUS" | grep -q '"translate": true'; then ok "Vertalen staat aan (eigen vertaler, kwaliteit $KWALITEIT)"; fi
   ok "Elke nacht een back-up in $BACKUP_DIR (14 dagen bewaard)"
 else
   let_op "De server reageert niet. Kijk met: journalctl -u $NAAM-server"
@@ -947,6 +1039,9 @@ fi
 echo "  Accounts en recepten: $DATA_DIR/recipai.db (back-ups in $BACKUP_DIR)."
 echo "  Accounts bekijken:     sudo $NAAM gebruikers"
 echo "  Wachtwoord vergeten:   sudo $NAAM wachtwoord iemand@voorbeeld.nl"
+if [ "$VERTALER_OK" = 1 ]; then
+  echo "  Vertaler:              sudo $NAAM vertaler   (taalmodellen in $DATA_DIR/modellen)"
+fi
 echo "  Nu meteen bijwerken:   sudo $NAAM-update"
 echo "  Instellingen wijzigen: draai de installer opnieuw (of pas $CONFIG aan)."
 echo "  Verwijderen:           curl -fsSL https://raw.githubusercontent.com/Rudyh0/recipai/main/install.sh | sudo bash -s -- --verwijder"

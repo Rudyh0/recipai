@@ -1,0 +1,58 @@
+name: Lab - installer
+# Draait de echte installer op een schone Ubuntu (22.04 en 24.04), net als op een server:
+# nginx, systemd, de eigen vertaler met modellen uit de release, bijwerken, opnieuw installeren en verwijderen.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [install.sh, server/requirements-vertaler.txt, .github/workflows/lab-installer.yml]
+
+jobs:
+  installer:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Installer draaien
+        run: sudo bash install.sh --domein recipai.test --cloudflare ja --registratie ja --ai uit --vertalen ja --autoupdate nee --branch "$GITHUB_REF_NAME" --ja
+      - name: Server, nginx en vertaler controleren
+        run: |
+          set -euxo pipefail
+          # shellcheck disable=SC1091
+          . /etc/recipai/config
+          systemctl is-active recipai-server
+          curl -fsS "http://127.0.0.1:$CFG_API_POORT/api/status" | tee /tmp/status.json
+          grep -q '"translate": true' /tmp/status.json
+          W="curl -fsSk --resolve recipai.test:443:127.0.0.1"
+          $W https://recipai.test/api/status
+          $W https://recipai.test/ | grep -q RecipAI
+          sudo recipai vertaler
+          sudo recipai vertaal --van fr "Faites fondre le beurre avec le chocolat."
+          $W -H 'Content-Type: application/json' -H 'X-RecipAI: 1' -H 'Origin: https://recipai.test' \
+            -d '{"lang":"nl","recipe":{"title":"Gâteau au chocolat","lang":"fr","ingredient_groups":[{"name":"","items":["200 g de beurre","3 œufs"]}],"instruction_groups":[{"name":"","steps":["Faites fondre le chocolat avec le beurre."]}]}}' \
+            https://recipai.test/api/translate | tee /tmp/vertaald.json
+          grep -q '200 g boter' /tmp/vertaald.json
+          grep -qi 'chocolade' /tmp/vertaald.json
+          ls -la /var/lib/recipai/modellen
+      - name: Bijwerken en opnieuw installeren
+        run: |
+          set -euxo pipefail
+          sudo recipai-update --forceer
+          sudo bash install.sh --ja --branch "$GITHUB_REF_NAME"
+          sleep 2
+          # shellcheck disable=SC1091
+          . /etc/recipai/config
+          curl -fsS "http://127.0.0.1:$CFG_API_POORT/api/status" | grep -q '"translate": true'
+      - name: Verwijderen
+        run: |
+          set -euxo pipefail
+          sudo bash install.sh --verwijder --ja
+          if systemctl is-active --quiet recipai-server; then exit 1; fi
+          test ! -d /opt/recipai
+          test ! -d /var/lib/recipai/modellen
+      - name: Logboek bij problemen
+        if: failure()
+        run: sudo journalctl -u recipai-server --no-pager | tail -n 100

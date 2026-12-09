@@ -1,0 +1,4 @@
+# De eigen vertaler van RecipAI (draait op je eigen server, zonder diensten van anderen).
+# De installer zet deze in /opt/recipai/venv. Getest op Python 3.10 t/m 3.14, x86_64 en arm64.
+ctranslate2==4.9.2
+sentencepiece==0.2.3
