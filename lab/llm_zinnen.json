@@ -1,0 +1,94 @@
+{
+  "_uitleg": "Lastige receptregels om vertalers mee te vergelijken. Zelf geschreven in de stijl van echte recepten; 'soort' is ingr, stap of titel.",
+  "recepten": [
+    {
+      "taal": "en",
+      "titel": "Greek Baked Meatballs (Soutzoukakia)",
+      "ingr": [
+        "1 lb lean ground beef",
+        "1/2 lb ground pork",
+        "1 large egg, lightly beaten",
+        "1/2 cup plain breadcrumbs",
+        "1 small yellow onion, grated",
+        "4 garlic cloves, minced",
+        "1 tsp ground cumin",
+        "2 boneless skinless chicken thighs",
+        "1 can (28 oz) crushed tomatoes",
+        "Extra virgin olive oil, for drizzling",
+        "Kosher salt and freshly ground black pepper, to taste",
+        "Fresh parsley, chopped, for garnish"
+      ],
+      "stap": [
+        "Preheat the oven to 400°F and lightly oil a 9x13-inch baking dish.",
+        "In a large bowl, combine the beef, pork, egg, breadcrumbs, onion, garlic and spices. Mix well with your hands until everything is evenly incorporated.",
+        "Take the beef mixture and shape into cylinders about 3 inches long, then arrange them in a single layer in the prepared dish.",
+        "Bake for 15 minutes, or until the meatballs are lightly browned on the outside.",
+        "Meanwhile, make the sauce: heat 2 tablespoons of olive oil in a saucepan over medium heat and sauté the garlic until fragrant, about 30 seconds.",
+        "Pour the sauce over the meatballs, return to the oven and bake until bubbly and the meatballs are cooked through.",
+        "Let rest for 5 minutes, then garnish with parsley and serve with rice or crusty bread."
+      ]
+    },
+    {
+      "taal": "en",
+      "titel": "Easy Weeknight Lemon Chicken",
+      "ingr": [
+        "1 1/2 lbs skin-on, bone-in chicken thighs",
+        "2 tbsp unsalted butter, softened",
+        "1 lemon, zested and juiced",
+        "1/4 cup heavy cream",
+        "2 sprigs fresh thyme"
+      ],
+      "stap": [
+        "Pat the chicken dry with paper towels and season generously on both sides.",
+        "Sear the chicken skin-side down in a hot skillet until golden and crisp, about 6 minutes. Flip and cook for another 2 minutes.",
+        "Deglaze the pan with the lemon juice, scraping up any browned bits from the bottom.",
+        "Whisk in the cream and simmer until the sauce has thickened slightly.",
+        "Fold in the zest, taste and adjust the seasoning."
+      ]
+    },
+    {
+      "taal": "de",
+      "titel": "Omas Rinderrouladen",
+      "ingr": ["4 Rinderrouladen (à ca. 180 g)", "2 EL mittelscharfer Senf", "4 Scheiben durchwachsener Speck", "2 Gewürzgurken, längs geviertelt", "1 Zwiebel, in Ringe geschnitten"],
+      "stap": [
+        "Die Rouladen flach klopfen, mit Senf bestreichen, salzen und pfeffern.",
+        "Mit Speck, Gurke und Zwiebel belegen, aufrollen und mit Rouladennadeln feststecken.",
+        "Im Bräter von allen Seiten scharf anbraten und mit Rotwein ablöschen.",
+        "Zugedeckt bei schwacher Hitze ca. 90 Minuten schmoren lassen."
+      ]
+    },
+    {
+      "taal": "fr",
+      "titel": "Tarte fine aux pommes",
+      "ingr": ["1 pâte feuilletée", "4 pommes Golden", "30 g de beurre demi-sel", "2 c. à soupe de sucre roux"],
+      "stap": [
+        "Préchauffez le four à 200 °C. Déroulez la pâte sur une plaque recouverte de papier sulfurisé.",
+        "Épluchez les pommes, épépinez-les et coupez-les en fines lamelles.",
+        "Disposez les lamelles en rosace sur la pâte, parsemez de noisettes de beurre et saupoudrez de sucre.",
+        "Enfournez pour 25 minutes, jusqu'à ce que la pâte soit bien dorée."
+      ]
+    },
+    {
+      "taal": "es",
+      "titel": "Tortilla de patatas",
+      "ingr": ["6 huevos", "500 g de patatas", "1 cebolla", "Aceite de oliva virgen extra", "Sal"],
+      "stap": [
+        "Pela las patatas y córtalas en láminas finas. Pica la cebolla.",
+        "Pocha las patatas y la cebolla a fuego lento en abundante aceite durante unos 20 minutos.",
+        "Escurre bien y mézclalas con los huevos batidos. Deja reposar 5 minutos.",
+        "Cuaja la tortilla por un lado, dale la vuelta con ayuda de un plato y termina por el otro lado."
+      ]
+    },
+    {
+      "taal": "it",
+      "titel": "Risotto ai funghi porcini",
+      "ingr": ["320 g di riso Carnaroli", "30 g di funghi porcini secchi", "1 litro di brodo vegetale", "50 g di parmigiano grattugiato", "q.b. di sale"],
+      "stap": [
+        "Mettete in ammollo i funghi in acqua tiepida per 20 minuti, poi strizzateli.",
+        "Tostate il riso in una casseruola con un filo d'olio, poi sfumate con il vino bianco.",
+        "Aggiungete il brodo un mestolo alla volta, mescolando spesso, finché il riso non sarà al dente.",
+        "Mantecate fuori dal fuoco con burro e parmigiano e lasciate riposare 2 minuti."
+      ]
+    }
+  ]
+}
