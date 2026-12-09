@@ -36,6 +36,15 @@ jobs:
           grep -q '200 g boter' /tmp/vertaald.json
           grep -qi 'chocolade' /tmp/vertaald.json
           sudo ls -la /var/lib/recipai/modellen
+          # Bladwijzer: een pagina van ruim 1 MB uit "de browser" doorsturen, via nginx
+          python3 -c "import sys; h=open('server/tests/fixtures/cookies.html').read(); print(h.replace('</body>', '<!--' + 'x'*1500000 + '--></body>'))" > /tmp/groot.html
+          $W -o /dev/null -D /tmp/kop.txt -H 'Origin: https://receptensite.test' \
+            --data-urlencode "url=https://receptensite.test/koekjes" --data-urlencode "html@/tmp/groot.html" https://recipai.test/api/ontvang
+          grep -i '^location: /import?pagina=' /tmp/kop.txt
+          CODE="$(grep -i '^location:' /tmp/kop.txt | sed 's/.*pagina=//' | tr -d '\r\n')"
+          $W -H 'Content-Type: application/json' -H 'X-RecipAI: 1' -H 'Origin: https://recipai.test' \
+            -d "{\"pagina\": \"$CODE\"}" https://recipai.test/api/import-pagina | tee /tmp/pagina.json
+          grep -q 'Chocolate Chip Cookies' /tmp/pagina.json
       - name: Bijwerken en opnieuw installeren
         run: |
           set -euxo pipefail
