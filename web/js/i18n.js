@@ -105,6 +105,10 @@ const STRINGS = {
     'error.partBrowserNoRecipe': ', ook niet met de eigen browser van RecipAI',
     'error.partArchiveNoRecipe': ' en ook niet in het Internet Archive',
     'error.archiveNone': 'Het Internet Archive heeft er ook geen kopie van.',
+    'error.partArchiveBusy': ', en het Internet Archive laat RecipAI op dit moment even niet binnen (te veel aanvragen)',
+    'error.archiveBusy': 'Het Internet Archive laat RecipAI op dit moment even niet binnen (te veel aanvragen).',
+    'error.archiveBusyHint': 'Probeer het over een kwartier opnieuw. Of open de kopie in het archief en stuur hem door vanuit je eigen browser (Delen → Naar RecipAI, of de bladwijzer).',
+    'error.openArchive': 'Open de kopie in het archief',
     'error.forwardHint': 'Stuur het recept door vanuit je eigen browser (dat werkt altijd), of plak de tekst.',
     'error.page_expired': 'De pagina uit je browser kwam niet (meer) aan. Stuur hem nog een keer door.',
     'import.fromBrowser': 'Recept uit je eigen browser',
@@ -347,6 +351,10 @@ const STRINGS = {
     'error.partBrowserNoRecipe': ", not even with its own browser",
     'error.partArchiveNoRecipe': " and not in the Internet Archive either",
     'error.archiveNone': "The Internet Archive doesn't have a copy either.",
+    'error.partArchiveBusy': ', and the Internet Archive is turning RecipAI away right now (too many requests)',
+    'error.archiveBusy': 'The Internet Archive is turning RecipAI away right now (too many requests).',
+    'error.archiveBusyHint': 'Try again in fifteen minutes. Or open the copy in the archive and send it from your own browser (Share → To RecipAI, or the bookmarklet).',
+    'error.openArchive': 'Open the copy in the archive',
     'error.forwardHint': 'Send the recipe from your own browser (that always works), or paste the text.',
     'error.page_expired': "The page from your browser didn't arrive (or has expired). Please send it again.",
     'import.fromBrowser': 'Recipe from your own browser',
@@ -520,11 +528,13 @@ export function errorText(code, extra = {}) {
   if (extra.browser || extra.archief) {
     // Wat RecipAI allemaal geprobeerd heeft, en wat je dan zelf nog kunt doen.
     const browser = extra.browser ? t(code === 'no_recipe' ? 'error.partBrowserNoRecipe' : 'error.partBrowser') : '';
-    const archief = extra.archief ? t(code === 'no_recipe' ? 'error.partArchiveNoRecipe' : 'error.partArchive') : '';
-    if (code === 'blocked_by_site') return `${t('error.blockedFull', { browser, archief })} ${t('error.forwardHint')}`;
-    if (code === 'no_recipe') return `${t('error.noRecipeFull', { browser, archief })} ${t('error.forwardHint')}`;
+    const archief = extra.archief === 'druk' ? t('error.partArchiveBusy')
+      : extra.archief ? t(code === 'no_recipe' ? 'error.partArchiveNoRecipe' : 'error.partArchive') : '';
+    const hint = extra.archief === 'druk' ? t('error.archiveBusyHint') : t('error.forwardHint');
+    if (code === 'blocked_by_site') return `${t('error.blockedFull', { browser, archief })} ${hint}`;
+    if (code === 'no_recipe') return `${t('error.noRecipeFull', { browser, archief })} ${hint}`;
     const basis = errorText(code, {});
-    return `${basis}${extra.archief ? ` ${t('error.archiveNone')}` : ''} ${t('error.forwardHint')}`;
+    return `${basis}${extra.archief === 'druk' ? ` ${t('error.archiveBusy')}` : extra.archief ? ` ${t('error.archiveNone')}` : ''} ${hint}`;
   }
   if (code === 'no_recipe' && extra.ai) return t('error.no_recipe_ai');
   const k = `error.${code}`;

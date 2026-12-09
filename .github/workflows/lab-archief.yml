@@ -11,6 +11,15 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: Mag een browser de kopie zelf ophalen? (CORS)
+        run: |
+          for u in "https://archive.org/wayback/available?url=https://www.allrecipes.com/recipe/10813/best-chocolate-chip-cookies/" \
+                   "https://web.archive.org/web/2026id_/https://www.allrecipes.com/recipe/10813/best-chocolate-chip-cookies/" \
+                   "https://web.archive.org/web/20260713183326id_/https://www.allrecipes.com/recipe/10813/best-chocolate-chip-cookies/"; do
+            echo "=== $u"
+            curl -s -o /dev/null -D - -H "Origin: https://recipai.rudymedia.nl" "$u" | grep -iE "^(HTTP|access-control|location|content-type)" || true
+            sleep 5
+          done
       - name: Uit het archief lezen
         env:
           ADRESSEN: ${{ inputs.adressen }}

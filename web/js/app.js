@@ -315,6 +315,12 @@ function viewError(e, url) {
   if (url && !['invalid_url', 'blocked_host'].includes(code)) {
     buttons.append(h('button', { class: 'btn btn-outline', onclick: () => doImport(url, true) }, t('error.retry')));
   }
+  // Het archief heeft een kopie maar weert de server even: die kopie kun je zelf openen en doorsturen.
+  const archiefUrl = e.extra?.archief_url;
+  if (archiefUrl && /^https:\/\/web\.archive\.org\//.test(archiefUrl)) {
+    buttons.append(h('a', { class: 'btn btn-outline', href: archiefUrl, target: '_blank', rel: 'noopener noreferrer' },
+      h('span', { html: icon('clock') }), t('error.openArchive')));
+  }
   // De site laat RecipAI niet toe (ook niet via de browser en het archief): je eigen browser kan het wel doorsturen.
   if (['blocked_by_site', 'no_recipe', 'timeout', 'unreachable', 'page_expired', 'not_found'].includes(code)) {
     buttons.append(h('button', { class: 'btn btn-light', onclick: () => openDoorsturen(url) },

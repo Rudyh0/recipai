@@ -237,6 +237,9 @@ def _lees(a):
                 print("Archief: kopie gevonden, maar geen recept erin")
         except FetchError as e:
             print(f"Archief: {e.code}" + (f" ({'; '.join(archief.haal.fouten)})" if archief.haal.fouten else ""))
+            if e.code == "archief_druk":
+                print("Het archief weert deze server even (te veel aanvragen). RecipAI laat het nu een kwartier met rust;")
+                print(f"probeer het daarna nog eens. Of open de kopie in je eigen browser en stuur hem door: {e.detail}")
     if r is None:
         print("Geen recept gevonden.")
         return 1

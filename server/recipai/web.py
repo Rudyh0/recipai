@@ -546,6 +546,10 @@ def make_handler(app):
                         self.log_message("Uit het archief (%s): %s", ts, url)
                 except FetchError as e:
                     self.log_error("Ook niet in het archief %s: %s", url, e)
+                    if e.code == "archief_druk":
+                        # Het archief weert de server even (te veel aanvragen): je eigen browser kan de kopie wel openen.
+                        geprobeerd["archief"] = "druk"
+                        geprobeerd["archief_url"] = e.detail if str(e.detail).startswith("http") else ""
             if recipe is None:
                 raise ApiError(422, fout or "no_recipe", {"ai": ai.enabled(), **geprobeerd})
             app.db.cache_put(url, recipe)
@@ -654,9 +658,19 @@ def make_handler(app):
             if not item or time.time() - item[0] > PAGINA_GELDIG:
                 raise ApiError(410, "page_expired")
             _, url, html_text = item
-            recipe = self.recept_uit_html(html_text, url)
-            recipe["via"] = "eigen-browser"
-            return self.send(200, {"recipe": recipe})
+            return self.send(200, {"recipe": self._doorgestuurd(html_text, url)})
+
+        def _doorgestuurd(self, html_text, url):
+            """Een pagina uit je eigen browser uitlezen. Komt hij van web.archive.org (de kopie die de app aanwees),
+            dan geldt het oorspronkelijke adres, met de datum van de kopie."""
+            orig, ts = archief.origineel(url)
+            recipe = self.recept_uit_html(html_text, orig or url)
+            if orig:
+                recipe["source_url"] = orig
+                recipe["via"] = f"archief:{archief.datum(ts)}"
+            else:
+                recipe["via"] = "eigen-browser"
+            return recipe
 
         def import_html(self):
             """POST /api/import-html {url, html}: hetzelfde, via de app zelf (als de receptsite geen formulieren
@@ -670,9 +684,7 @@ def make_handler(app):
                 url = normalise_url(str(b.get("url") or "")) if b.get("url") else ""
             except FetchError:
                 url = ""
-            recipe = self.recept_uit_html(html_text, url)
-            recipe["via"] = "eigen-browser"
-            return self.send(200, {"recipe": recipe})
+            return self.send(200, {"recipe": self._doorgestuurd(html_text, url)})
 
         def import_text(self):
             self.limit("import")

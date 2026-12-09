@@ -16,13 +16,31 @@ from .fetch import FetchError, fetch_html
 UA = f"RecipAI/{VERSION} (eigen receptenapp; https://github.com/Rudyh0/recipai)"
 
 
+# Zegt het archief "te veel aanvragen" (429), dan laten we het een tijdje met rust: wie dan blijft aandringen, wordt
+# een uur of langer geweerd. In die tijd wijst de app de kopie zelf aan (die opent je eigen browser wel).
+RUST = 15 * 60
+_rust_tot = 0.0
+
+
+def druk():
+    """Houdt RecipAI het archief nu even met rust (na een 429)?"""
+    return time.time() < _rust_tot
+
+
 def _haal(url, **kw):
-    """Eén aanvraag bij het archief. Bij 'te veel aanvragen' (429) één keer kort wachten en opnieuw."""
+    """Eén aanvraag bij het archief. Bij 503 één keer kort wachten en opnieuw; bij 429 meteen stoppen en rust houden."""
+    global _rust_tot
+    if druk():
+        raise FetchError("archief_druk")
     for poging in range(2):
         try:
             return fetch_html(url, user_agent=UA, **kw)
         except FetchError as e:
-            if poging == 0 and e.code == "blocked_by_site" and str(getattr(e, "detail", "")) in ("429", "503"):
+            status = str(getattr(e, "detail", ""))
+            if e.code == "blocked_by_site" and status == "429":
+                _rust_tot = time.time() + RUST
+                raise FetchError("archief_druk", "429") from e
+            if poging == 0 and e.code == "blocked_by_site" and status == "503":
                 time.sleep(4)
                 continue
             raise
@@ -67,6 +85,8 @@ def zoek(url, timeout=12):
             _, tekst = _haal(f"{_api()}?url={quote(variant, safe='')}", soort="json", timeout=timeout)
             snap = (json.loads(tekst).get("archived_snapshots") or {}).get("closest") or {}
         except (FetchError, ValueError, AttributeError) as e:
+            if getattr(e, "code", "") == "archief_druk":
+                raise
             _fout("zoekdienst", e)
             continue
         ts = str(snap.get("timestamp") or "")
@@ -78,6 +98,8 @@ def zoek(url, timeout=12):
                                   "&filter=statuscode:200&limit=-3", soort="json", timeout=timeout)
             rijen = [r for r in json.loads(tekst or "[]")[1:] if isinstance(r, list) and r and re.fullmatch(r"\d{14}", str(r[0]))]
         except (FetchError, ValueError, TypeError) as e:
+            if getattr(e, "code", "") == "archief_druk":
+                raise
             _fout("cdx", e)
             continue
         if rijen:
@@ -86,11 +108,20 @@ def zoek(url, timeout=12):
 
 
 def haal(url, deadline=None):
-    """Haal de bewaarde pagina op. Geeft (html, tijdstempel, archief_url) of gooit FetchError("not_archived")."""
+    """Haal de bewaarde pagina op. Geeft (html, tijdstempel, archief_url) of gooit FetchError:
+    "not_archived" (geen kopie) of "archief_druk" (het archief weert ons even; detail = adres van de kopie, als bekend,
+    zodat je hem in je eigen browser kunt openen)."""
     def rest(standaard):
         return max(3, min(standaard, deadline - time.time())) if deadline else standaard
     haal.fouten = []
-    gevonden = zoek(url, timeout=rest(12))
+    if druk():
+        raise FetchError("archief_druk", f"{_basis()}/web/2/{url}")
+    try:
+        gevonden = zoek(url, timeout=rest(12))
+    except FetchError as e:
+        if e.code == "archief_druk":
+            raise FetchError("archief_druk", f"{_basis()}/web/2/{url}") from e
+        raise
     # Gevonden: die kopie. Anders het archief zelf vragen naar de nieuwste kopie (het stuurt door).
     pogingen = [gevonden] if gevonden else [("2", url)]
     for ts, variant in pogingen:
@@ -100,6 +131,8 @@ def haal(url, deadline=None):
             eind, html = _haal(f"{_basis()}/web/{ts}id_/{variant}", timeout=rest(20))
         except FetchError as e:
             _fout(f"kopie {ts}", e)
+            if e.code == "archief_druk":
+                raise FetchError("archief_druk", f"{_basis()}/web/{ts}/{variant}") from e
             continue
         m = re.search(r"/web/(\d{14})", eind)
         ts = m.group(1) if m else ts
@@ -110,6 +143,12 @@ def haal(url, deadline=None):
 
 
 haal.fouten = []
+
+
+def origineel(url):
+    """https://web.archive.org/web/20250312104500/https://site.nl/recept -> (https://site.nl/recept, 20250312104500)"""
+    m = re.match(r"^https?://web\.archive\.org/web/(\d{14})[a-z_]*/(https?://.+)$", url or "")
+    return (m.group(2), m.group(1)) if m else (None, None)
 
 
 def datum(ts):

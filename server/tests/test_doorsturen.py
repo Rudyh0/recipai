@@ -42,7 +42,7 @@ class NepWereld:
                 if pad.path == "/wayback/available":
                     url = parse_qs(pad.query).get("url", [""])[0]
                     nep.archief_vragen.append(url)
-                    if url.endswith("/site/koekjes"):
+                    if url.endswith("/site/koekjes") or url.endswith("/site/druk"):
                         snap = {"closest": {"available": True, "status": "200", "timestamp": "20250312104500",
                                             "url": f"http://web.archive.org/web/20250312104500/{url}"}}
                     else:
@@ -55,6 +55,9 @@ class NepWereld:
                     if url.endswith("/site/alleen-cdx"):
                         rijen += [["20240101000000", "200"], ["20250605080910", "200"]]
                     return self._stuur(200, json.dumps(rijen), "application/json")
+                if pad.path.startswith("/web/") and pad.path.endswith("/site/druk"):
+                    nep.archief_vragen.append("kopie:druk")
+                    return self._stuur(429, "Too Many Requests", "text/html")
                 if pad.path.startswith("/web/") and pad.path.endswith("/site/alleen-cdx") and "/20250605080910id_/" in pad.path:
                     return self._stuur(200, RECEPT, "text/html")
                 if pad.path.startswith("/web/"):
@@ -125,6 +128,30 @@ class Doorsturen(unittest.TestCase):
             return e.code, e.headers, e.read()
 
     # ------------------------------------------------------------------ Internet Archive
+
+    def setUp(self):
+        archief._rust_tot = 0.0  # geen rustperiode van een vorige test
+
+    def test_archief_te_druk(self):
+        # Het archief zegt 429: meteen stoppen, een kwartier rust, en de app krijgt het adres van de kopie.
+        site = self.wereld.basis + "/site/druk"
+        s, _, raw = self.call("POST", "/api/import", {"url": site, "fresh": True})
+        d = json.loads(raw)
+        self.assertEqual((s, d["error"], d["archief"]), (422, "blocked_by_site", "druk"))
+        self.assertTrue(d["archief_url"].endswith("/web/20250312104500/" + site), d["archief_url"])
+        self.assertEqual(self.wereld.archief_vragen.count("kopie:druk"), 1)  # niet opnieuw aangedrongen
+        self.assertTrue(archief.druk())
+        voor = len(self.wereld.archief_vragen)
+        s, _, raw = self.call("POST", "/api/import", {"url": self.wereld.basis + "/site/koekjes", "fresh": True})
+        self.assertEqual(json.loads(raw)["archief"], "druk")
+        self.assertEqual(len(self.wereld.archief_vragen), voor)  # tijdens de rust: het archief niet lastigvallen
+
+    def test_kopie_uit_je_eigen_browser(self):
+        # De app wees de kopie aan; je opent hem zelf en stuurt hem door: dan telt het oorspronkelijke adres.
+        kopie = "https://web.archive.org/web/20250312104500/https://www.voorbeeld.nl/koekjes"
+        s, _, raw = self.call("POST", "/api/import-html", {"url": kopie, "html": RECEPT})
+        r = json.loads(raw)["recipe"]
+        self.assertEqual((r["source_url"], r["via"]), ("https://www.voorbeeld.nl/koekjes", "archief:2025-03-12"))
 
     def test_kopie_uit_het_archief(self):
         site = self.wereld.basis + "/site/koekjes"
