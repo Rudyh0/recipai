@@ -1,0 +1,49 @@
+name: Lab - testcorpus
+# Haalt live echte receptpagina's op van honderden sites (met een referentie-uitkomst)
+# en zet ze in een release, zodat RecipAI er offline op getest kan worden.
+on:
+  workflow_dispatch:
+    inputs:
+      per_site:
+        description: "Pagina's per site"
+        default: "4"
+      seed:
+        description: "Willekeur (andere seed = andere pagina's)"
+        default: "1"
+      minuten:
+        description: "Maximale duur van het ophalen"
+        default: "50"
+      tag:
+        description: "Release-naam"
+        default: "testcorpus-1"
+permissions:
+  contents: write
+jobs:
+  corpus:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Gereedschap
+        run: |
+          pip install --quiet recipe-scrapers requests
+          pip show recipe-scrapers | head -2
+      - name: Bekende testpagina's van recipe-scrapers (die slaan we over)
+        run: |
+          git clone --quiet --depth 1 --filter=blob:none --sparse https://github.com/hhursev/recipe-scrapers /tmp/rs
+          git -C /tmp/rs sparse-checkout set --no-cone '/tests/test_data/**/*.json'
+          find /tmp/rs/tests/test_data -name '*.json' | wc -l
+      - name: Ophalen
+        run: python lab/corpus.py --per-site "${{ inputs.per_site }}" --seed "${{ inputs.seed }}" --minuten "${{ inputs.minuten }}" --bekend /tmp/rs/tests/test_data --uit corpus
+      - name: Inpakken en in een release zetten
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tar czf "${{ inputs.tag }}.tar.gz" corpus
+          ls -la "${{ inputs.tag }}.tar.gz"
+          gh release view "${{ inputs.tag }}" >/dev/null 2>&1 || gh release create "${{ inputs.tag }}" --title "Testcorpus ${{ inputs.tag }}" \
+            --notes "Echte receptpagina's met referentie-uitkomst (recipe-scrapers), voor de tests van RecipAI. Alleen voor testen." --prerelease
+          gh release upload "${{ inputs.tag }}" "${{ inputs.tag }}.tar.gz" --clobber

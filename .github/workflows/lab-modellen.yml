@@ -1,0 +1,48 @@
+name: Lab - vertaalmodellen
+# Zet open-source vertaalmodellen (OPUS-MT) om naar een compact formaat voor RecipAI en
+# zet ze in een release van deze repo. RecipAI downloadt ze daar; daarna draait alles op je eigen server.
+on:
+  workflow_dispatch:
+    inputs:
+      stap:
+        description: "lijst (welke modellen zijn er) of bouw"
+        default: "lijst"
+      modellen:
+        description: "Bij bouw: komma-gescheiden Hugging Face-namen"
+        default: ""
+      tag:
+        description: "Release-naam"
+        default: "vertaalmodellen-v1"
+permissions:
+  contents: write
+jobs:
+  modellen:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Gereedschap
+        run: |
+          pip install --quiet huggingface_hub
+          if [ "${{ inputs.stap }}" = "bouw" ]; then
+            pip install --quiet torch --index-url https://download.pytorch.org/whl/cpu
+            pip install --quiet "ctranslate2>=4.4" sentencepiece "transformers[sentencepiece]>=4.40" sacremoses
+          fi
+      - name: Lijst
+        if: inputs.stap == 'lijst'
+        run: python lab/modellen.py lijst
+      - name: Bouwen
+        if: inputs.stap == 'bouw'
+        run: python lab/modellen.py bouw "${{ inputs.modellen }}" --uit dist
+      - name: In een release zetten
+        if: inputs.stap == 'bouw'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -la dist
+          gh release view "${{ inputs.tag }}" >/dev/null 2>&1 || gh release create "${{ inputs.tag }}" --title "Vertaalmodellen (${{ inputs.tag }})" \
+            --notes "Vertaalmodellen voor de ingebouwde vertaler van RecipAI. OPUS-MT (University of Helsinki), licentie CC-BY 4.0, omgezet naar CTranslate2 int8." --prerelease
+          gh release upload "${{ inputs.tag }}" dist/*.tar.gz dist/manifest.json --clobber
