@@ -1,0 +1,152 @@
+name: Lab - taalmodel in de release
+# Zet llama.cpp (llama-server, Linux x64 en arm64) en de taalmodellen (GGUF) in een eigen release van RecipAI,
+# in stukken van hooguit 1,9 GB met SHA-256, zodat de installer alleen van deze repo afhankelijk is.
+# Daarna: de manifest-*.json uit de release samenvoegen tot server/recipai/taalmodel.json (vastgepind in de repo).
+on:
+  workflow_dispatch:
+    inputs:
+      modellen:
+        description: 'JSON-lijst, bijv. [{"naam":"gemma-3-12b","model":"bartowski/google_gemma-3-12b-it-GGUF|Q4_K_M","licentie":"Gemma"}]'
+        required: true
+      tag:
+        description: "Release-naam"
+        default: "taalmodel-v1"
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Release klaarzetten
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease \
+            --title "Taalmodel voor de vertaler ($TAG)" \
+            --notes "llama.cpp (MIT) en open taalmodellen voor de beste laag van de vertaler van RecipAI. Bron en licentie per model staan in manifest-*.json. Gemma is provided under and subject to the Gemma Terms of Use found at ai.google.dev/gemma/terms (zie GEMMA-TERMS.txt)."
+  llama:
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: llama.cpp voor x64 en arm64
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dist /tmp/lc && cd /tmp/lc
+          tag=""; x64=""; arm=""
+          for t in $(gh release list --repo ggml-org/llama.cpp --limit 8 --json tagName --jq '.[].tagName'); do
+            gh release view "$t" --repo ggml-org/llama.cpp --json assets --jq '.assets[].name' > assets.txt
+            x64="$(grep -iE 'ubuntu|linux' assets.txt | grep -iE 'x64|x86_64|amd64' | grep -viE 'vulkan|cuda|rocm|hip|sycl|opencl|musa|kompute|openvino|s390' | head -n 1)"
+            arm="$(grep -iE 'ubuntu|linux' assets.txt | grep -iE 'arm64|aarch64' | grep -viE 'vulkan|cuda|rocm|hip|sycl|opencl|musa|kompute|openvino' | head -n 1)"
+            if [ -n "$x64" ]; then tag="$t"; break; fi
+          done
+          echo "llama.cpp $tag: $x64 / ${arm:-geen arm64}"
+          echo "LLAMA_TAG=$tag" >> "$GITHUB_ENV"
+          for a in $x64 $arm; do
+            gh release download "$tag" --repo ggml-org/llama.cpp --pattern "$a" -D /tmp/lc
+            arch="x64"; case "$a" in *arm64*|*aarch64*) arch="arm64" ;; esac
+            mkdir -p "uit-$arch"
+            case "$a" in *.zip) unzip -q "$a" -d "uit-$arch" ;; *) tar -xzf "$a" -C "uit-$arch" ;; esac
+            bin="$(dirname "$(find "uit-$arch" -name llama-server -type f | head -n 1)")"
+            mkdir -p "llama-$arch"
+            cp -a "$bin"/llama-server "$bin"/*.so* "llama-$arch"/ 2>/dev/null || cp -a "$bin"/. "llama-$arch"/
+            find "uit-$arch" -iname 'LICENSE*' -type f -exec cp {} "llama-$arch"/ \; -quit
+            ls -la "llama-$arch"
+            tar -czf "$GITHUB_WORKSPACE/dist/llama-server-linux-$arch.tar.gz" -C "llama-$arch" .
+          done
+          if [ -x llama-x64/llama-server ]; then
+            LD_LIBRARY_PATH="$PWD/llama-x64" ./llama-x64/llama-server --version 2>&1 | tail -n 3
+            LD_LIBRARY_PATH="$PWD/llama-x64" ./llama-x64/llama-server --help > "$GITHUB_WORKSPACE/dist/llama-server-help.txt" 2>&1 || true
+          fi
+      - name: Manifest en uploaden
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          cd dist
+          python3 - <<'PY'
+          import hashlib, json, os
+          def sha(p):
+              h = hashlib.sha256()
+              with open(p, "rb") as f:
+                  for blok in iter(lambda: f.read(1 << 20), b""):
+                      h.update(blok)
+              return h.hexdigest()
+          m = {"llama_cpp": os.environ.get("LLAMA_TAG", ""),
+               "server": {a: {"bestand": f"llama-server-linux-{a}.tar.gz", "sha256": sha(f"llama-server-linux-{a}.tar.gz"),
+                              "grootte": os.path.getsize(f"llama-server-linux-{a}.tar.gz")}
+                          for a in ("x64", "arm64") if os.path.exists(f"llama-server-linux-{a}.tar.gz")}}
+          json.dump(m, open("manifest-llama.json", "w"), indent=1)
+          print(json.dumps(m, indent=1))
+          PY
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" ./* --clobber
+  model:
+    needs: release
+    strategy:
+      fail-fast: false
+      matrix:
+        m: ${{ fromJSON(inputs.modellen) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Schijfruimte vrijmaken
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h / | tail -1
+      - name: Model ophalen, in stukken delen en uploaden
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          NAAM: ${{ matrix.m.naam }}
+          MODEL: ${{ matrix.m.model }}
+          LICENTIE: ${{ matrix.m.licentie }}
+        run: |
+          pip install --quiet huggingface_hub
+          mkdir -p dist
+          python3 - <<'PY'
+          import os
+          from huggingface_hub import hf_hub_download, list_repo_files
+          repo, patroon = os.environ["MODEL"].split("|")
+          f = sorted(x for x in list_repo_files(repo) if x.endswith(".gguf") and patroon.lower() in x.lower() and "-of-" not in x)[0]
+          p = hf_hub_download(repo, f, local_dir="/tmp/model")
+          os.replace(p, f"/tmp/model/{os.environ['NAAM']}.gguf")
+          open("/tmp/model/bronbestand.txt", "w").write(f"{repo}/{f}")
+          print("model:", repo, f, os.path.getsize(f"/tmp/model/{os.environ['NAAM']}.gguf") / 1e9, "GB")
+          PY
+          cd dist
+          split -b 1900m -d -a 2 "/tmp/model/$NAAM.gguf" "$NAAM.gguf.deel"
+          python3 - <<'PY'
+          import glob, hashlib, json, os
+          def sha(p):
+              h = hashlib.sha256()
+              with open(p, "rb") as f:
+                  for blok in iter(lambda: f.read(1 << 20), b""):
+                      h.update(blok)
+              return h.hexdigest()
+          naam = os.environ["NAAM"]
+          delen = sorted(glob.glob(f"{naam}.gguf.deel*"))
+          m = {"naam": naam, "bron": open("/tmp/model/bronbestand.txt").read(), "licentie": os.environ.get("LICENTIE", ""),
+               "grootte": sum(os.path.getsize(d) for d in delen), "sha256": sha(f"/tmp/model/{naam}.gguf"),
+               "delen": [{"bestand": d, "sha256": sha(d), "grootte": os.path.getsize(d)} for d in delen]}
+          json.dump(m, open(f"manifest-{naam}.json", "w"), indent=1)
+          print(json.dumps(m, indent=1))
+          PY
+          if [ "$LICENTIE" = "Gemma" ]; then
+            curl -fsSL "https://ai.google.dev/gemma/terms" -o /tmp/gemma.html || true
+            python3 - <<'PY'
+          import html, re
+          try:
+              t = open("/tmp/gemma.html", encoding="utf-8", errors="replace").read()
+              t = re.sub(r"(?is)<(script|style|nav|header|footer)\b.*?</\1>", " ", t)
+              t = html.unescape(re.sub(r"(?s)<[^>]+>", "\n", t))
+              t = "\n".join(x.strip() for x in t.splitlines() if x.strip())
+          except OSError:
+              t = ""
+          kop = ("Gemma is provided under and subject to the Gemma Terms of Use found at ai.google.dev/gemma/terms\n"
+                 "Use of Gemma is also subject to the Gemma Prohibited Use Policy: ai.google.dev/gemma/prohibited_use_policy\n"
+                 "The model files in this release are unmodified copies (split into parts for download; join them to restore).\n\n")
+          open("GEMMA-TERMS.txt", "w", encoding="utf-8").write(kop + t)
+          PY
+          fi
+          ls -la
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" ./* --clobber
