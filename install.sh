@@ -282,7 +282,7 @@ while :; do
     PROBLEEM="$DOMEIN wordt al gebruikt door een andere site in nginx ($BEZET_DOOR). Kies een ander (sub)domein."
   fi
   [ -z "$PROBLEEM" ] && break
-  [ "$ALLES_JA" = 0 ] && [ "$HEEFT_TTY" = 1 ] || fout "$PROBLEEM"
+  if [ "$ALLES_JA" = 1 ] || [ "$HEEFT_TTY" = 0 ]; then fout "$PROBLEEM"; fi
   let_op "$PROBLEEM"
   DOMEIN=""
 done
@@ -796,7 +796,7 @@ herlaad_nginx() {
     nginx -t || true
     # Alleen ons eigen bestand weer uitzetten, zodat de andere sites op deze server gewoon blijven werken.
     rm -f "/etc/nginx/sites-enabled/$NAAM"
-    nginx -t >/dev/null 2>&1 && systemctl reload nginx >/dev/null 2>&1 || true
+    if nginx -t >/dev/null 2>&1; then systemctl reload nginx >/dev/null 2>&1 || true; fi
     fout "De nginx-configuratie klopt niet (zie hierboven). Ik heb alleen mijn eigen site weer uitgezet; de rest draait gewoon door."
   fi
   systemctl enable nginx >/dev/null 2>&1 || true
