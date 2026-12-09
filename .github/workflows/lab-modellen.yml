@@ -36,7 +36,12 @@ jobs:
         run: python lab/modellen.py lijst
       - name: Bouwen
         if: inputs.stap == 'bouw'
-        run: python lab/modellen.py bouw "${{ inputs.modellen }}" --uit dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dist
+          gh release download "${{ inputs.tag }}" -p manifest.json -D dist 2>/dev/null || echo "nog geen manifest"
+          python lab/modellen.py bouw "${{ inputs.modellen }}" --uit dist
       - name: In een release zetten
         if: inputs.stap == 'bouw'
         env:

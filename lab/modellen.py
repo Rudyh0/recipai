@@ -74,6 +74,9 @@ def bouw(ids, uit):
 
     os.makedirs(uit, exist_ok=True)
     manifest = {"gemaakt": time.strftime("%Y-%m-%d"), "modellen": []}
+    oud = os.path.join(uit, "manifest.json")
+    if os.path.exists(oud):  # aanvullen op een eerdere bouw (die in de release staat)
+        manifest["modellen"] = json.load(open(oud))["modellen"]
     for hf_id in [x.strip() for x in ids.split(",") if x.strip()]:
         naam, src, tgt = _naam(hf_id)
         doel = os.path.join(uit, naam)
@@ -116,6 +119,7 @@ def bouw(ids, uit):
         with tarfile.open(tgz, "w:gz") as t:
             t.add(doel, arcname=naam)
         size = os.path.getsize(tgz)
+        manifest["modellen"] = [m for m in manifest["modellen"] if m["naam"] != naam]
         manifest["modellen"].append({"naam": naam, "bron": src, "doel": tgt, "hf_id": hf_id, "doeltokens": doeltokens,
                                      "bestand": f"{naam}.tar.gz", "grootte": size, "sha256": _sha(tgz)})
         print(f"  ingepakt: {size / 1e6:.1f} MB", flush=True)

@@ -1,9 +1,11 @@
 """Recepten vertalen.
 
-Vertalers (de eerste die is ingesteld wordt gebruikt):
-  - DeepL:          RECIPAI_TRANSLATE=deepl, RECIPAI_DEEPL_KEY=...   (een gratis sleutel werkt: 500.000 tekens per maand)
-  - LibreTranslate: RECIPAI_TRANSLATE=libretranslate, RECIPAI_LIBRETRANSLATE_URL=http://127.0.0.1:5000 (sleutel optioneel)
-  - AI:             als RECIPAI_AI_* is ingesteld (zie ai.py), ook zonder RECIPAI_TRANSLATE
+Standaard met de eigen vertaler van RecipAI (vertaler.py): draait helemaal op je eigen server.
+Alleen als je dat zelf wilt kan het ook anders (RECIPAI_TRANSLATE):
+  - deepl:          RECIPAI_DEEPL_KEY=...
+  - libretranslate: RECIPAI_LIBRETRANSLATE_URL=http://127.0.0.1:5000 (sleutel optioneel)
+  - ai:             de AI-hulp uit ai.py
+  - uit:            niet vertalen
 
 Hoeveelheden en eenheden aan het begin van een ingrediënt worden nooit naar de vertaler gestuurd:
 "2 cups flour" wordt "2 cups" + "flour" -> "2 cups bloem". Zo blijft omrekenen werken.
@@ -16,6 +18,7 @@ import re
 
 from . import ai
 from .fetch import fetch_json_api
+from .vertaler import VERTALER, VertaalFout
 
 # ----------------------------------------------------------------------------- taal herkennen
 
@@ -30,6 +33,14 @@ STOPWORDS = {
     "sv": "och med i av en till på som det minuter tills lägg den".split(),
     "da": "og med i af en til på som det minutter indtil kom den".split(),
     "pl": "i z w na do oraz minut aż dodaj się jest".split(),
+    "no": "og med i av en til på som det minutter til den ha".split(),
+    "fi": "ja on kanssa minuuttia lisää noin kunnes sekoita".split(),
+    "hu": "és a az egy hogy meg fel perc kb majd hozzá".split(),
+    "cs": "a v na se je do minut přidáme dáme až".split(),
+    "sk": "a v na sa je do minút pridáme dáme až".split(),
+    "ro": "și cu în de la se minute până adăugați".split(),
+    "tr": "ve bir ile için dakika kadar ekleyin olan".split(),
+    "id": "dan yang dengan hingga menit masukkan aduk".split(),
 }
 LANG_NAMES_NL = {"nl": "Nederlands", "en": "Engels", "de": "Duits", "fr": "Frans", "es": "Spaans", "it": "Italiaans",
                  "pt": "Portugees", "sv": "Zweeds", "da": "Deens", "no": "Noors", "nb": "Noors", "pl": "Pools",
@@ -92,13 +103,17 @@ class TranslateError(Exception):
 
 
 def provider():
-    p = (os.environ.get("RECIPAI_TRANSLATE") or "").strip().lower()
+    p = (os.environ.get("RECIPAI_TRANSLATE") or "lokaal").strip().lower()
+    if p in ("uit", "off", "nee", "none"):
+        return None
     if p == "deepl" and os.environ.get("RECIPAI_DEEPL_KEY"):
         return "deepl"
     if p in ("libretranslate", "libre") and os.environ.get("RECIPAI_LIBRETRANSLATE_URL"):
         return "libretranslate"
-    if p in ("", "ai") and ai.enabled():
+    if p == "ai" and ai.enabled():
         return "ai"
+    if VERTALER.beschikbaar():
+        return "lokaal"
     return None
 
 
@@ -163,7 +178,9 @@ def translate_texts(texts, target, source=None):
     if not texts:
         return []
     try:
-        if p == "deepl":
+        if p == "lokaal":
+            res = VERTALER.vertaal(texts, source or "mul", target)
+        elif p == "deepl":
             res = _deepl(texts, target, source)
         elif p == "libretranslate":
             res = _libre(texts, target, source)
@@ -171,6 +188,8 @@ def translate_texts(texts, target, source=None):
             res = _ai(texts, target, source)
     except TranslateError:
         raise
+    except VertaalFout as e:
+        raise TranslateError(f"translate_failed: {e}") from e
     except Exception as e:  # noqa: BLE001
         raise TranslateError(f"translate_failed: {e}") from e
     if len(res) != len(texts):
@@ -209,7 +228,7 @@ def translate_recipe(recipe, target, db=None):
             want(s)
 
     uniq = list(dict.fromkeys(texts))
-    src = source if source in ("en", "de", "fr", "es", "it", "pt", "nl", "sv", "da", "pl") else None
+    src = source or None
     done = dict(zip(uniq, translate_texts(uniq, target, src)))
     tr = lambda s: done.get(s, s) if s else s  # noqa: E731
 
