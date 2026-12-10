@@ -10,6 +10,9 @@ Plak de link van een recept en krijg alleen het recept. Geen lange inleiding, ge
 - **Zelf recepten schrijven**, en elk recept **live bewerken**: het recept ziet eruit zoals altijd, maar je klikt op een tekst en past hem aan. Een vertaling verbeteren, een ingrediënt toevoegen (Enter), een regel weghalen, stappen verslepen, hoeveelheden of porties aanpassen. Je bewerkt de maten zoals je ze ziet (metrisch of US); wat je niet aanraakt blijft precies zoals het was.
 - **Automatisch vertalen, met een eigen vertaler**: een Engels, Frans, Pools of Hongaars recept staat meteen in het Nederlands, met een knop "Toon origineel". Met genoeg geheugen verfijnt daarna een eigen taalmodel de vertaling: dat vertaalt het hele recept in één keer en snapt de context ("skinless chicken" wordt "kip zonder vel", "shape into logs" wordt "vorm er langwerpige rolletjes van"). Alles draait op je eigen server: geen DeepL, Google of AI van anderen, er gaat niets naar buiten. Hoeveelheden en maten gaan niet door de vertaler, zodat omrekenen blijft werken. Zie [De eigen vertaler](#de-eigen-vertaler).
 - Nederlands en Engels, donker en licht thema, werkt op telefoon en computer. Op Android kun je RecipAI installeren en recepten er vanuit je browser naartoe *delen*.
+- **Foto's van een kookboek, PDF's en Word-bestanden** worden een recept. Maak een foto van een bladzijde (of een paar), of kies een PDF, `.docx`, `.doc`, `.odt`, `.rtf` of tekstbestand. RecipAI zet de bladzijde recht, leest de tekst (OCR, op je eigen server), herkent titel, porties, tijden, ingrediënten en stappen, ook in twee kolommen. Breuktekens (½ ¼ ¾ ⅓) worden apart nagekeken, omdat OCR zich daar het vaakst vergist. Daarna zie je het recept naast de foto, met elke regel waar RecipAI twijfelde geel gemarkeerd. Zie [Foto's, PDF's en Word](#fotos-pdfs-en-word).
+- **Dinermodus**: met de schakelaar boven de invoerbalk plan je een heel diner. Voorgerecht, hoofdgerecht, nagerecht en gangen die je zelf toevoegt, elk met een link, tekst, een foto of bestand, of een recept uit je eigen receptenboek. Voor het aantal personen dat je opgeeft. Met één **slimme boodschappenlijst** voor het hele diner: hetzelfde ingrediënt uit verschillende recepten wordt één regel, ook als het net anders heet ("2 teentjes knoflook", "3 knoflookteentjes" en "1 clove garlic" zijn samen 6 teentjes knoflook). Hoeveelheden tellen op, per afdeling van de winkel, met afvinken, kopiëren en delen. Met een account blijft het diner bewaard.
+- **Zoeken in je receptenboek** op naam, ingrediënt, bereidingstijd, gang (voorgerecht, hoofdgerecht, ...), soort (pasta, pizza, soep, curry, ...), keuken (Italiaans, Spaans, Grieks, ...) en dieet. De labels bedenkt RecipAI zelf; in de editor pas je ze aan.
 - Geen link? Plak de tekst van een recept.
 - Optioneel: **AI-hulp** voor de zeldzame pagina's zonder herkenbaar recept (Claude, OpenAI of een eigen model via Ollama). Standaard uit; RecipAI heeft het niet nodig.
 
@@ -43,7 +46,7 @@ curl -fsSL https://raw.githubusercontent.com/Rudyh0/recipai/main/install.sh | su
   --domein recipai.rudymedia.nl --cloudflare ja --registratie ja --ai uit --ja
 ```
 
-Zonder vertaler: `--vertalen nee`. De kwaliteit kiest de installer zelf op basis van het geheugen; zelf kiezen kan met `--vertaler-kwaliteit beste` (met het taalmodel), `hoog` (vloeiender, ±0,8 GB geheugen) of `snel` (±0,4 GB). Het taalmodel kiest de installer ook zelf (`--taalmodel auto`): Gemma 3 12B vanaf 16 GB geheugen en 4 processorkernen. Op een kleinere server blijft de snelle vertaler. Er is ook een klein model (`--taalmodel gemma-3-4b`, ±2,5 GB, vanaf 8 GB geheugen), maar dat is alleen bedoeld om te testen: het verzint soms iets (limoen in plaats van citroen), dus raad ik het niet aan. Uitzetten: `--taalmodel uit`. Zonder browserhulp: `--browserhulp nee`.
+Foto's lezen staat aan vanaf 1,2 GB geheugen (uitzetten: `--lezen nee`); PDF's met tekst en Word-bestanden lezen gaat altijd. Zonder vertaler: `--vertalen nee`. De kwaliteit kiest de installer zelf op basis van het geheugen; zelf kiezen kan met `--vertaler-kwaliteit beste` (met het taalmodel), `hoog` (vloeiender, ±0,8 GB geheugen) of `snel` (±0,4 GB). Het taalmodel kiest de installer ook zelf (`--taalmodel auto`): Gemma 3 12B vanaf 16 GB geheugen en 4 processorkernen. Op een kleinere server blijft de snelle vertaler. Er is ook een klein model (`--taalmodel gemma-3-4b`, ±2,5 GB, vanaf 8 GB geheugen), maar dat is alleen bedoeld om te testen: het verzint soms iets (limoen in plaats van citroen), dus raad ik het niet aan. Uitzetten: `--taalmodel uit`. Zonder browserhulp: `--browserhulp nee`.
 
 Met AI-hulp via Claude: `--ai anthropic --ai-sleutel sk-ant-...`. Met Ollama op dezelfde server: `--ai openai --ai-url http://127.0.0.1:11434/v1 --ai-model llama3.1`.
 
@@ -72,6 +75,8 @@ sudo recipai vertaal --beste "Pat the chicken dry."  # het taalmodel proberen
 sudo recipai taalmodel                     # hoe het taalmodel ervoor staat
 sudo recipai lees https://...              # een receptpagina uitlezen zoals de app (zo nodig via browserhulp en archief)
 sudo recipai lees --archief https://...    # meteen de kopie uit het Internet Archive proberen
+sudo recipai bestand foto.jpg              # een recept uit foto's, PDF of Word lezen, zoals de app
+sudo recipai bestand --test                # controleren dat foto's lezen werkt
 sudo recipai-update                        # nu meteen bijwerken
 ```
 
@@ -92,6 +97,18 @@ Bij een link probeert RecipAI het in deze volgorde:
 
 Een doorgestuurde pagina wordt hooguit 10 minuten in het geheugen bewaard onder een code die één keer werkt.
 
+## Foto's, PDF's en Word
+
+Alles gebeurt op je eigen server; er gaat geen foto of bestand naar een dienst van anderen.
+
+- **Foto's** (JPEG, PNG; een iPhone-foto zet je browser zelf om): de bladzijde wordt gezocht en rechtgetrokken (ook als je hem schuin fotografeert), de belichting egaal gemaakt (schaduw van je hand of van de rug van het boek), en een foto op zijn kant wordt gedraaid. Dan leest PP-OCR (de modellen van PaddleOCR, Apache-2.0, via RapidOCR op onnxruntime) de tekst. Meerdere foto's tegelijk worden één recept (bijvoorbeeld een recept over twee bladzijden).
+- **Breuken**: elk breukteken wordt apart uitgesneden; teller, breukstreep en noemer worden los gevonden en de cijfers los gelezen. Daarnaast vaste verbeteringen voor bekende vergissingen ("½ 1 melk" is ½ l melk, "11/2" is 1 1/2, "250 9" is 250 g, "EI" is El).
+- **Opbouw**: de titel is de grootste tekst bovenaan (ook over twee regels), kolommen worden apart gelezen, een ingrediënt dat over twee regels loopt wordt weer één regel, en stappen worden gesplitst op nummers en witregels.
+- **Nakijken**: na het lezen zie je het recept in de editor naast de foto. Elke regel waar de OCR twijfelde, staat geel gemarkeerd tot je hem aanraakt. Hoeveelheden staan precies zoals in het boek (nog niet omgerekend), zodat je ze makkelijk vergelijkt.
+- **PDF**: tekst met de plek op de pagina (Poppler), zodat kolommen en kopjes net zo herkend worden; gescande pagina's gaan door de OCR. **Word** (`.docx`, en `.doc` via antiword), **OpenDocument**, **RTF** en tekst: kopjes, opsommingen en genummerde lijsten tellen mee.
+
+Getest op 120 nagemaakte kookboekfoto's (40 recepten in het Nederlands, Engels, Duits en Frans, in drie opmaken, met breuktekens, kopregels en paginanummers): als scan, als gewone foto en als slechte foto (scheef, schaduw, gebogen bladzijde, onscherp). Hoeveelheden fout: 0 bij scans, 0 bij gewone foto's en 2 bij slechte foto's (allebei gemarkeerd). Ingrediëntregels letterlijk goed: 98%, 95% en 91%; de rest scheelt vooral een spatie of leesteken. Op een gewone processor duurt een bladzijde 5 tot 10 seconden.
+
 ## Hoe het werkt
 
 ```
@@ -101,6 +118,9 @@ web/                 de website (geen build-stap: gewone HTML, CSS en JavaScript
   js/editor.js       live bewerken: het recept zelf is de editor
   js/units.js        maten lezen, omrekenen en netjes tonen
   js/i18n.js         Nederlands en Engels
+  js/diner.js        de dinermodus: gangen, personen, bewaren
+  js/boodschappen.js de slimme boodschappenlijst (zelfde ingrediënten samen, hoeveelheden optellen, afdelingen)
+  js/zoeken.js       zoeken in je receptenboek (tijd, gang, soort, keuken, dieet)
 server/recipai/      de server (alleen de standaardbibliotheek van Python)
   fetch.py           pagina's veilig ophalen (nooit iets in het eigen netwerk)
   extract.py         het recept uit een pagina halen
@@ -111,8 +131,12 @@ server/recipai/      de server (alleen de standaardbibliotheek van Python)
   taalmodel.json     welke llama-server en welke modellen, met SHA-256 (vastgepind)
   browserhulp.py     headless Chromium voor lastige sites, achter een eigen poortwachter (alleen publieke adressen)
   archief.py         een bewaarde kopie uit het Internet Archive als de site RecipAI niet binnenlaat
+  labels.py          labels voor het zoeken: soort, keuken, gang, dieet (en de tijd)
+  ocr.py             foto's lezen: rechtzetten, PP-OCR, breuken nakijken, twijfel markeren
+  structuur.py       van tekstregels (met hun plek op de pagina) naar een recept
+  bestanden.py       foto's, PDF, Word, OpenDocument, RTF en tekst; het lezen loopt op de achtergrond
   keukentaal.py      keukentermen, beschermcodes en Nederlandse correcties
-  db.py              SQLite: accounts, sessies, mapjes, recepten, gedeelde links
+  db.py              SQLite: accounts, sessies, mapjes, recepten, diners, gedeelde links
   web.py             de JSON-API en de deelpagina's (/r/<code>)
 install.sh           de installer
 ```
@@ -153,9 +177,12 @@ python3 -m recipai serveer --db /tmp/recipai.db --poort 8800 --web ../web
 Tests:
 
 ```bash
-node --test tests/units.test.mjs                 # omrekenen van maten
-cd server && python3 -m unittest tests/test_extract.py tests/test_vertaler.py tests/test_taalmodel.py tests/test_browserhulp.py tests/test_doorsturen.py
-# de app in een echte browser (Playwright + Chromium): verfijnde vertaling, live editor, doorsturen en het archief
+node --test tests/units.test.mjs tests/boodschappen.test.mjs   # omrekenen van maten en de boodschappenlijst
+cd server && python3 -m unittest tests/test_extract.py tests/test_vertaler.py tests/test_taalmodel.py tests/test_browserhulp.py tests/test_doorsturen.py tests/test_diners.py tests/test_bestanden.py
+# foto's lezen (OCR):
+python3 -m pip install -r requirements-lezen.txt && RECIPAI_OCR_VERPLICHT=1 python3 -m unittest tests/test_bestanden.py
+# de app in een echte browser (Playwright + Chromium): verfijnde vertaling, live editor, doorsturen, het archief,
+# de dinermodus, zoeken en een kookboekfoto uploaden
 python3 -m pip install -r requirements-browser.txt && python3 -m playwright install chromium
 python3 -m unittest tests/test_ui.py
 # met echte modellen:

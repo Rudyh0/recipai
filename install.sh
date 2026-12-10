@@ -144,7 +144,7 @@ normaliseer_jn() {
 
 DOMEIN=""; CLOUDFLARE=""; EMAIL=""; EMAIL_GEZET=0; AUTOUPDATE=""; BRANCH=""; ALLES_JA=0; VERWIJDER=0
 REGISTRATIE=""; AI=""; AI_SLEUTEL=""; AI_SLEUTEL_GEZET=0; AI_URL=""; AI_MODEL=""
-VERTALEN=""; KWALITEIT=""; BROWSERHULP=""; TAALMODEL=""
+VERTALEN=""; KWALITEIT=""; BROWSERHULP=""; TAALMODEL=""; LEZEN=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -161,6 +161,7 @@ while [ $# -gt 0 ]; do
     --vertaler-kwaliteit) KWALITEIT="${2:-}"; shift ;;
     --browserhulp) BROWSERHULP="${2:-}"; shift ;;
     --taalmodel) TAALMODEL="${2:-}"; shift ;;
+    --lezen) LEZEN="${2:-}"; shift ;;
     --deepl-sleutel|--deepl-key|--libretranslate-url|--libretranslate-sleutel)
       let_op "$1 wordt niet meer gebruikt: RecipAI vertaalt zelf, zonder diensten van anderen."; shift ;;
     --branch) BRANCH="${2:-}"; shift ;;
@@ -192,6 +193,12 @@ case "$BROWSERHULP" in
   j|J|ja|Ja|y|yes|aan) BROWSERHULP="ja" ;;
   n|N|nee|Nee|no|uit|off) BROWSERHULP="nee" ;;
   *) fout "--browserhulp moet ja of nee zijn" ;;
+esac
+case "$LEZEN" in
+  "") ;;
+  j|J|ja|Ja|y|yes|aan) LEZEN="ja" ;;
+  n|N|nee|Nee|no|uit|off) LEZEN="nee" ;;
+  *) fout "--lezen moet ja of nee zijn" ;;
 esac
 case "$KWALITEIT" in
   ""|hoog|snel) ;;
@@ -459,6 +466,20 @@ if [ -z "$BROWSERHULP" ]; then
 fi
 ok "Browserhulp voor lastige sites: $BROWSERHULP"
 
+# Foto's van een kookboek, PDF's en Word-bestanden lezen: OCR (PP-OCR via RapidOCR, ±150 MB schijf en ±700 MB
+# geheugen terwijl hij leest) en Poppler/antiword. Alles op deze server; er gaat niets naar een dienst van anderen.
+if [ -z "$LEZEN" ]; then
+  if [ -n "${CFG_LEZEN:-}" ]; then
+    LEZEN="$CFG_LEZEN"
+  elif [ "$GEHEUGEN_MB" -ge 1200 ] || [ "$GEHEUGEN_MB" = 0 ]; then
+    LEZEN="ja"
+  else
+    LEZEN="nee"
+    info "Foto's lezen heeft minstens 1,2 GB geheugen nodig; PDF's met tekst en Word-bestanden lezen gaat wel."
+  fi
+fi
+ok "Foto's van kookboeken lezen: $LEZEN"
+
 if [ -z "$AUTOUPDATE" ]; then
   if ja_nee "Nieuwe versies automatisch van GitHub halen (elke 10 minuten)?" "j"; then AUTOUPDATE="ja"; else AUTOUPDATE="nee"; fi
 fi
@@ -476,11 +497,17 @@ python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' \
   || fout "RecipAI heeft Python 3.10 of nieuwer nodig (gevonden: $(python3 -V 2>&1)). Gebruik Ubuntu 22.04 of nieuwer."
 python3 -c 'import sqlite3, ssl, hashlib; hashlib.scrypt(b"x", salt=b"y", n=2, r=1, p=1)' 2>/dev/null \
   || fout "De Python van deze server mist sqlite3, ssl of scrypt."
-if [ "$VERTALEN" = "ja" ] && ! apt-get install "${APT_OPTS[@]}" python3-venv >/dev/null; then
-  let_op "python3-venv installeren lukte niet; vertalen blijft uit."
+if { [ "$VERTALEN" = "ja" ] || [ "$LEZEN" = "ja" ]; } && ! apt-get install "${APT_OPTS[@]}" python3-venv >/dev/null; then
+  let_op "python3-venv installeren lukte niet; vertalen en foto's lezen blijven uit."
   VERTALEN="nee"
+  LEZEN="nee"
 fi
-ok "git, rsync, curl, UFW, $(python3 -V 2>&1)"
+# PDF's (Poppler: pdftotext en pdftoppm) en oude Word-bestanden (antiword)
+if ! apt-get install "${APT_OPTS[@]}" poppler-utils >/dev/null 2>&1; then
+  let_op "poppler-utils installeren lukte niet; PDF's lezen gaat dan niet."
+fi
+apt-get install "${APT_OPTS[@]}" antiword >/dev/null 2>&1 || info "antiword is er niet; oude .doc-bestanden lezen gaat dan niet (.docx wel)."
+ok "git, rsync, curl, UFW, Poppler, $(python3 -V 2>&1)"
 
 if ! command -v nginx >/dev/null 2>&1; then
   if ! apt-get install "${APT_OPTS[@]}" nginx >/dev/null 2>&1; then
@@ -601,6 +628,7 @@ mkdir -p "$CONFIG_DIR"
   printf 'CFG_VENV_DIR=%q\n' "$VENV_DIR"
   printf 'CFG_KWALITEIT=%q\n' "$KWALITEIT"
   printf 'CFG_BROWSERHULP=%q\n' "$BROWSERHULP"
+  printf 'CFG_LEZEN=%q\n' "$LEZEN"
   printf 'CFG_BROWSER_POORT=%q\n' "$BROWSER_POORT"
   printf 'CFG_TAALMODEL=%q\n' "${TAALMODEL:-uit}"
   printf 'CFG_TAALMODEL_NAAM=%q\n' "$TAALMODEL_NAAM"
@@ -728,6 +756,65 @@ if [ "${CFG_BROWSERHULP:-nee}" = "ja" ] && [ -x "$VENV/bin/pip" ] && [ -f "$EISE
     fi
   fi
 fi
+# Foto's, PDF's en Word-bestanden lezen (sinds update 2): onderdelen installeren als de lijst nieuw of veranderd is.
+# Ook op servers van vóór update 2 (geen CFG_LEZEN): dan aan als er genoeg geheugen is.
+GEHEUGEN_MB="$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo 2>/dev/null || echo 0)"
+LEZEN="${CFG_LEZEN:-}"
+if [ -z "$LEZEN" ]; then
+  if [ "$GEHEUGEN_MB" -ge 1200 ]; then LEZEN="ja"; else LEZEN="nee"; fi
+fi
+if ! command -v pdftotext >/dev/null 2>&1 || ! command -v antiword >/dev/null 2>&1; then
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -q -o DPkg::Lock::Timeout=120 poppler-utils antiword >/dev/null 2>&1 \
+    || DEBIAN_FRONTEND=noninteractive apt-get install -y -q -o DPkg::Lock::Timeout=120 poppler-utils >/dev/null 2>&1 || true
+fi
+EISEN_L="$BRON/server/requirements-lezen.txt"
+if [ "$LEZEN" = "ja" ] && [ -x "$VENV/bin/pip" ] && [ -f "$EISEN_L" ]; then
+  eisen_h="$(sha256sum "$EISEN_L" | cut -d ' ' -f 1)"
+  if [ "$eisen_h" != "$(cat "$VENV/.eisen-lezen" 2>/dev/null || true)" ]; then
+    if PIP_ROOT_USER_ACTION=ignore "$VENV/bin/pip" install -q --disable-pip-version-check --no-cache-dir --only-binary=:all: -r "$EISEN_L" \
+       && (cd "$DIENST" && "$VENV/bin/python3" -m recipai bestand --test >/dev/null 2>&1); then
+      echo "$eisen_h" > "$VENV/.eisen-lezen"
+      grep -q '^CFG_LEZEN=' /etc/recipai/config || echo "CFG_LEZEN=ja" >> /etc/recipai/config
+      if systemctl is-active --quiet recipai-server 2>/dev/null; then systemctl restart recipai-server; fi
+      echo "Foto's lezen bijgewerkt."
+    else
+      echo "Let op: de onderdelen voor foto's lezen installeren lukte niet; draai de installer opnieuw." >&2
+    fi
+  fi
+fi
+# nginx: uploads van foto's en bestanden mogen groter zijn (sinds update 2). Alleen in ons eigen bestand, en alleen
+# als nginx het daarna goedkeurt; anders blijft het oude bestand staan.
+SITE="/etc/nginx/sites-available/recipai"
+if [ -f "$SITE" ] && grep -q "Gemaakt door de installer van RecipAI" "$SITE" && ! grep -q "location = /api/bestand" "$SITE" \
+   && command -v nginx >/dev/null 2>&1; then
+  cp "$SITE" "$SITE.voor-bestand"
+  awk '
+    /^    location \/api\/ \{/ && !klaar {
+      blok = $0 "\n"; in_blok = 1; next
+    }
+    in_blok {
+      blok = blok $0 "\n"
+      if ($0 ~ /^    \}/) {
+        nieuw = blok
+        sub(/location \/api\/ \{/, "location = /api/bestand {", nieuw)
+        sub(/burst=40/, "burst=10", nieuw)
+        sub(/nodelay;\n/, "nodelay;\n        client_max_body_size 40m;\n        client_body_timeout 120s;\n", nieuw)
+        printf "%s\n%s", nieuw, blok
+        in_blok = 0; klaar = 1
+      }
+      next
+    }
+    { print }
+  ' "$SITE.voor-bestand" > "$SITE"
+  if nginx -t >/dev/null 2>&1; then
+    systemctl reload nginx >/dev/null 2>&1 || true
+    rm -f "$SITE.voor-bestand"
+    echo "nginx: grotere uploads voor foto's en bestanden."
+  else
+    mv "$SITE.voor-bestand" "$SITE"
+    echo "Let op: nginx bijwerken lukte niet; draai de installer opnieuw voor het uploaden van foto's." >&2
+  fi
+fi
 # Het taalmodel: een nieuwe llama-server of een nieuw model als de vastgepinde lijst in de repo veranderd is.
 # (De eerste keer ophalen doet de installer; die schrijft ook .manifest.)
 TM_DIR="${CFG_TAALMODEL_DIR:-/opt/recipai/taalmodel}"
@@ -744,6 +831,24 @@ if [ -n "${CFG_TAALMODEL_NAAM:-}" ] && [ -f "$DIENST/recipai/taalmodel.json" ] &
   fi
 fi
 echo "RecipAI bijgewerkt naar $(git -C "$BRON" rev-parse --short HEAD)."
+
+# Dit script zelf ook bijwerken (het staat in install.sh), zodat nieuwe stappen bij een volgende update meteen
+# meedoen zonder de installer. Alleen als het nieuwe script geldig is; de oude versie draait nu gewoon af.
+ZELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
+begin="$(grep -n "^cat > \"\$UPDATE_BIN\" <<'UPDATE_SCRIPT'\$" "$BRON/install.sh" | head -n 1 | cut -d: -f1 || true)"
+if [ -n "$begin" ] && [ -f "$ZELF" ]; then
+  eind="$(awk -v s="$begin" 'NR > s && /^UPDATE_SCRIPT$/ { print NR; exit }' "$BRON/install.sh")"
+  if [ -n "$eind" ]; then
+    sed -n "$((begin + 1)),$((eind - 1))p" "$BRON/install.sh" > "$ZELF.nieuw"
+    if [ -s "$ZELF.nieuw" ] && bash -n "$ZELF.nieuw" && ! cmp -s "$ZELF.nieuw" "$ZELF"; then
+      chmod 755 "$ZELF.nieuw"
+      mv -f "$ZELF.nieuw" "$ZELF"
+      echo "recipai-update zelf bijgewerkt."
+    else
+      rm -f "$ZELF.nieuw"
+    fi
+  fi
+fi
 UPDATE_SCRIPT
 chmod 755 "$UPDATE_BIN"
 
@@ -762,6 +867,7 @@ cat > "$BEHEER_BIN" <<'BEHEER'
 #   sudo recipai lees https://...           een receptpagina uitlezen zoals de app (ook via browserhulp en archief)
 #   sudo recipai taalmodel                  hoe het taalmodel van de beste vertaling ervoor staat
 #   sudo recipai vertaal --beste "..."      het taalmodel proberen
+#   sudo recipai bestand foto.jpg ...       een recept uit foto's, PDF of Word lezen zoals de app (--test: zelftest)
 set -euo pipefail
 # shellcheck disable=SC1091
 . /etc/recipai/config
@@ -790,6 +896,17 @@ case "${1:-}" in
       run modellen
     fi ;;
   vertaal) shift; run vertaal "$@" ;;
+  bestand)
+    shift
+    if [ "${1:-}" = "--test" ] || [ $# -eq 0 ]; then run bestand "$@"; exit $?; fi
+    # De bestanden even neerzetten waar de gebruiker recipai ze kan lezen
+    TMPD="$(mktemp -d)"
+    trap 'rm -rf "$TMPD"' EXIT
+    chmod 755 "$TMPD"
+    KOPIE=()
+    for f in "$@"; do cp -- "$f" "$TMPD/" && KOPIE+=("$TMPD/$(basename -- "$f")"); done
+    chmod 644 "$TMPD"/*
+    run bestand "${KOPIE[@]}" ;;
   lees)
     shift
     BURL="$(sed -n 's/^RECIPAI_BROWSER_URL=//p' /etc/recipai/env | head -n 1)"
@@ -826,10 +943,11 @@ PY_BIN="/usr/bin/python3"
 VENV_OK=0
 VERTALER_OK=0
 BROWSER_OK=0
+LEZEN_OK=0
 pip_in_venv() {
   PIP_ROOT_USER_ACTION=ignore "$VENV_DIR/bin/pip" install -q --disable-pip-version-check --no-cache-dir --only-binary=:all: "$@"
 }
-if [ "$VERTALEN" = "ja" ] || [ "$BROWSERHULP" = "ja" ]; then
+if [ "$VERTALEN" = "ja" ] || [ "$BROWSERHULP" = "ja" ] || [ "$LEZEN" = "ja" ]; then
   SYS_PY="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
   VENV_PY="$("$VENV_DIR/bin/python3" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || true)"
   if [ "$VENV_PY" != "$SYS_PY" ]; then
@@ -854,6 +972,24 @@ if [ "$VERTALEN" = "ja" ] && [ "$VENV_OK" = 1 ]; then
   fi
 elif [ "$VERTALEN" = "ja" ]; then
   let_op "Zonder eigen Python-omgeving geen vertaler; RecipAI werkt gewoon, alleen zonder vertalen."
+fi
+
+# Foto's lezen: PP-OCR (de modellen zitten in het pakket rapidocr) op onnxruntime, met OpenCV voor het rechtzetten.
+if [ "$LEZEN" = "ja" ] && [ "$VENV_OK" = 1 ]; then
+  stap "Foto's, PDF's en Word-bestanden lezen"
+  EISEN_L="$BRON_DIR/server/requirements-lezen.txt"
+  if pip_in_venv -r "$EISEN_L" && "$VENV_DIR/bin/python3" -c 'import rapidocr, onnxruntime, cv2' >/dev/null 2>&1; then
+    sha256sum "$EISEN_L" | cut -d ' ' -f 1 > "$VENV_DIR/.eisen-lezen"
+    if (cd "$DIENST_DIR" && "$VENV_DIR/bin/python3" -m recipai bestand --test) 2>&1 | sed 's/^/  /'; then
+      LEZEN_OK=1
+      PY_BIN="$VENV_DIR/bin/python3"
+      ok "Foto's lezen werkt (alles op deze server)"
+    else
+      let_op "Foto's lezen werkt nog niet goed (zie hierboven); PDF's met tekst en Word-bestanden lezen gaat wel."
+    fi
+  else
+    let_op "De onderdelen voor foto's lezen installeren lukte niet; PDF's met tekst en Word-bestanden lezen gaat wel."
+  fi
 fi
 
 # De browserhulp: Playwright met de headless versie van Chromium, als eigen dienst onder een eigen gebruiker.
@@ -1073,6 +1209,7 @@ if [ "$DIENST_OK" = 1 ]; then
   ok "Server draait (poort $API_POORT, alleen intern bereikbaar)"
   if printf '%s' "$STATUS" | grep -q '"ai": true'; then ok "AI-hulp staat aan"; fi
   if printf '%s' "$STATUS" | grep -q '"translate": true'; then ok "Vertalen staat aan (eigen vertaler, kwaliteit $KWALITEIT)"; fi
+  if printf '%s' "$STATUS" | grep -q '"ocr": true'; then ok "Foto's, PDF's en Word-bestanden lezen staat aan"; fi
   if [ "$BROWSER_OK" = 1 ]; then
     if curl -fsS --max-time 5 "http://127.0.0.1:$BROWSER_POORT/status" >/dev/null 2>&1; then
       ok "Browserhulp draait (poort $BROWSER_POORT, alleen intern)"
@@ -1207,6 +1344,15 @@ schrijf_site() {  # schrijf_site <cert> <key>   (leeg = alleen HTTP)
     echo "    location ~ ^/api/(ontvang|import-html)\$ {"
     echo "        limit_req zone=${zone}_api burst=10 nodelay;"
     echo "        client_max_body_size 9m;"
+    proxy_regels
+    echo "        proxy_read_timeout 120s;"
+    echo "    }"
+    echo
+    echo "    # Foto's van een kookboek, PDF's en Word-bestanden (meerdere tegelijk)"
+    echo "    location = /api/bestand {"
+    echo "        limit_req zone=${zone}_api burst=10 nodelay;"
+    echo "        client_max_body_size 40m;"
+    echo "        client_body_timeout 120s;"
     proxy_regels
     echo "        proxy_read_timeout 120s;"
     echo "    }"
@@ -1399,6 +1545,11 @@ if [ "$VERTALER_OK" = 1 ]; then
 fi
 if [ "$BROWSER_OK" = 1 ]; then
   echo "  Lastige site testen:   sudo $NAAM lees https://...   (gaat zo nodig via de browserhulp)"
+fi
+if [ "$LEZEN_OK" = 1 ]; then
+  echo "  Bestand testen:        sudo $NAAM bestand foto.jpg   (ook PDF en Word; --test controleert foto's lezen)"
+else
+  echo "  Bestand testen:        sudo $NAAM bestand recept.pdf   (PDF en Word; foto's lezen staat uit)"
 fi
 if [ "$TAALMODEL_OK" = 1 ]; then
   echo "  Taalmodel:             sudo $NAAM taalmodel   (proberen: sudo $NAAM vertaal --beste \"Pat the chicken dry.\")"

@@ -3,6 +3,7 @@
 import { h, hostOf, safeUrl } from './dom.js';
 import { icon } from './icons.js';
 import { t, langName } from './i18n.js';
+import { labelNaam } from './zoeken.js';
 import { formatIngredient, convertText, detectSystem } from './units.js';
 
 export function fmtMinutes(m) {
@@ -72,7 +73,8 @@ export class RecipeView {
     this.system = opts.system || 'metric';
     this.lang = opts.lang || 'nl';
     this.base = recipe.servings || null;
-    this.servings = this.base || 1;
+    // Vanuit een diner: meteen voor het aantal personen van het diner.
+    this.servings = (this.base && opts.servings) ? opts.servings : (this.base || 1);
     this.checkedIng = new Set();
     this.checkedStep = new Set();
     this.el = this.build();
@@ -109,6 +111,9 @@ export class RecipeView {
       head.append(note);
     }
     if (r.description) head.append(h('p', { class: 'recipe-desc' }, r.description));
+    // Labels (voor het zoeken in je receptenboek): keuken, soort, gang en dieet
+    const labels = r.labels ? ['keuken', 'soort', 'gang', 'dieet'].flatMap((k) => r.labels[k] || []) : [];
+    if (labels.length) head.append(h('p', { class: 'recipe-labels no-print' }, labels.slice(0, 8).map((x) => h('span', { class: 'label-chip' }, labelNaam(x)))));
 
     const meta = h('div', { class: 'recipe-meta' });
     const times = [];

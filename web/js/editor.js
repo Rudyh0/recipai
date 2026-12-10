@@ -49,13 +49,16 @@ export class LiveEditor {
   }
 
   // Hoe een regel er nu uitziet (in de gekozen maten), zodat je bewerkt wat je ziet.
+  // Na het uitlezen van een foto (zoalsGelezen): precies zoals het in het boek staat, om naast de foto te vergelijken.
   shownIng(line) {
+    if (this.o.zoalsGelezen) return line;
     const f = formatIngredient(line, { system: this.o.system, lang: this.o.lang, factor: 1 });
     const q = [f.qty, f.unit].filter(Boolean).join(' ');
     return q ? `${q} ${f.rest}`.trim() : line;
   }
 
   shownStep(s) {
+    if (this.o.zoalsGelezen) return s;
     return convertText(s, { system: this.o.system, lang: this.o.lang, factor: 1 });
   }
 
@@ -66,7 +69,11 @@ export class LiveEditor {
 
   build() {
     const r = this.r;
+    // Na het uitlezen van een foto: regels waar de OCR twijfelde, markeren tot je ze aanraakt.
+    const twijfel = new Map((this.o.markeer || []).map((m) => [`${m.waar}:${m.groep}:${m.index}`, m.woorden || []]));
+    this.twijfel = twijfel;
     this.title = editable('h1', r.title, 'recipe-title', t('editor.titlePh'));
+    if (twijfel.has('titel:0:0')) this.markeer(this.title, twijfel.get('titel:0:0'));
     this.desc = editable('p', r.description, 'recipe-desc', t('live.descPh'), true);
     const num = (v, min, max) => h('input', { class: 'ed-num', type: 'number', inputmode: 'numeric', min, max, value: v ?? '' });
     this.serv = num(r.servings, '1', '500');
@@ -76,15 +83,19 @@ export class LiveEditor {
       h('label', null, h('span', { class: 'muted' }, t('editor.servings')), this.serv),
       h('label', null, h('span', { class: 'muted' }, t('editor.prep')), this.prep),
       h('label', null, h('span', { class: 'muted' }, t('editor.cook')), this.cook));
+    // Labels voor het zoeken (keuken, soort, gang, dieet) in één regel; RecipAI deelt ze zelf in.
+    this.labelsBegin = r.labels ? ['keuken', 'soort', 'gang', 'dieet'].flatMap((k) => r.labels[k] || []).join(', ') : '';
+    this.labels = editable('p', this.labelsBegin, 'ed-labels', t('live.labelsPh'));
+    const labelRij = h('div', { class: 'ed-labelrij' }, h('span', { class: 'muted' }, t('live.labels')), this.labels);
 
     this.ingWrap = h('div', { class: 'ing-groups' });
-    for (const g of r.ingredient_groups?.length ? r.ingredient_groups : [{ name: '', items: [] }]) {
-      this.ingWrap.append(this.group('ing', g.name, g.items.map((x) => ({ orig: x, shown: this.shownIng(x) }))));
-    }
+    (r.ingredient_groups?.length ? r.ingredient_groups : [{ name: '', items: [] }]).forEach((g, gi) => {
+      this.ingWrap.append(this.group('ing', g.name, g.items.map((x, ii) => ({ orig: x, shown: this.shownIng(x), twijfel: twijfel.get(`ingr:${gi}:${ii}`) }))));
+    });
     this.stepWrap = h('div', { class: 'step-groups' });
-    for (const g of r.instruction_groups?.length ? r.instruction_groups : [{ name: '', steps: [] }]) {
-      this.stepWrap.append(this.group('step', g.name, g.steps.map((x) => ({ orig: x, shown: this.shownStep(x) }))));
-    }
+    (r.instruction_groups?.length ? r.instruction_groups : [{ name: '', steps: [] }]).forEach((g, gi) => {
+      this.stepWrap.append(this.group('step', g.name, g.steps.map((x, si) => ({ orig: x, shown: this.shownStep(x), twijfel: twijfel.get(`stap:${gi}:${si}`) }))));
+    });
     const addGroup = (kind, wrap) => h('button', { type: 'button', class: 'ed-add ed-add-group', onclick: () => {
       const g = this.group(kind, '', [{ orig: null, shown: '' }]);
       wrap.append(g);
@@ -98,7 +109,7 @@ export class LiveEditor {
       h('section', { class: 'steps' }, h('h2', null, t('recipe.steps')), this.stepWrap, addGroup('step', this.stepWrap)));
 
     const art = h('article', { class: 'recipe live-edit' },
-      h('header', { class: 'recipe-head' }, this.title, this.desc, meta), body,
+      h('header', { class: 'recipe-head' }, this.title, this.desc, meta, labelRij), body,
       h('section', { class: 'recipe-notes' }, h('h2', null, t('recipe.notes')), this.notes));
     art.addEventListener('input', () => this.changed());
     art.addEventListener('paste', (e) => this.onPaste(e));
@@ -122,12 +133,23 @@ export class LiveEditor {
     return h('div', { class: `${kind === 'ing' ? 'ing-group' : 'step-group'} ed-group`, 'data-kind': kind }, head, list, add);
   }
 
-  row(kind, { orig, shown }) {
+  markeer(el, woorden) {
+    el.classList.add('onzeker');
+    if (woorden?.length) el.title = t('bestand.twijfelWoorden', { woorden: woorden.join(', ') });
+    el.addEventListener('input', () => { el.classList.remove('onzeker'); el.removeAttribute('title'); }, { once: true });
+  }
+
+  row(kind, { orig, shown, twijfel }) {
     const text = editable(kind === 'ing' ? 'span' : 'p', shown, 'ed-text', kind === 'ing' ? t('live.ingPh') : t('live.stepPh'), kind === 'step');
     const handle = h('span', { class: 'ed-handle', title: t('live.drag'), 'aria-hidden': 'true', html: icon('grip') });
     const del = h('button', { type: 'button', class: 'ed-del', title: t('live.delRow'), 'aria-label': t('live.delRow'), html: icon('close'),
       onclick: () => { const li = del.closest('li'); const prev = li.previousElementSibling; li.remove(); prev?.querySelector('.ed-text')?.focus(); this.changed(); } });
     const li = h('li', { class: `ed-row ${kind === 'ing' ? 'ing' : 'step'}` }, handle, text, del);
+    if (twijfel) {
+      li.classList.add('onzeker');
+      li.title = twijfel.length ? t('bestand.twijfelWoorden', { woorden: twijfel.join(', ') }) : t('bestand.twijfel');
+      text.addEventListener('input', () => { li.classList.remove('onzeker'); li.removeAttribute('title'); }, { once: true });
+    }
     li._orig = orig;
     li._shown = shown;
     this.dragbaar(handle, li);
@@ -242,8 +264,10 @@ export class LiveEditor {
       [key]: [...g.querySelectorAll('.ed-row')].map(regels).filter(Boolean),
     })).filter((g) => g[key].length);
     const n = (el) => (el.value === '' ? null : Math.max(0, Math.round(Number(el.value))));
+    const labelsNu = textOf(this.labels).replace(/\s+/g, ' ').trim();
     return {
       ...this.r,
+      ...(labelsNu !== this.labelsBegin ? { labels_tekst: labelsNu } : {}),
       title: textOf(this.title).replace(/\s+/g, ' ') || this.r.title,
       description: textOf(this.desc),
       notes: textOf(this.notes),

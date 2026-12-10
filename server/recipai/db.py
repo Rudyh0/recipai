@@ -58,6 +58,15 @@ CREATE TABLE IF NOT EXISTS translations (
     data    TEXT NOT NULL,
     created INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS diners (
+    id       TEXT PRIMARY KEY,
+    user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    titel    TEXT NOT NULL,
+    data     TEXT NOT NULL,
+    created  INTEGER NOT NULL,
+    updated  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS diners_user ON diners(user_id, updated);
 CREATE TABLE IF NOT EXISTS import_cache (
     url     TEXT PRIMARY KEY,
     data    TEXT NOT NULL,
@@ -240,11 +249,89 @@ class DB:
     # --------------------------------------------------------------- recepten
 
     def library(self, uid):
+        """Alle recepten (kort), met wat nodig is om te zoeken: tijd, labels en een zoektekst."""
+        from . import labels
+        recipes, bijwerken = [], []
         with self.connect() as c:
-            recipes = [dict(r) for r in c.execute(
-                "SELECT id, folder_id, title, image, source_url, share_token IS NOT NULL AS shared, created, updated "
-                "FROM recipes WHERE user_id = ? ORDER BY updated DESC", (uid,))]
-        return {"folders": self.folders(uid), "recipes": recipes}
+            for row in c.execute(
+                    "SELECT id, folder_id, title, image, source_url, share_token IS NOT NULL AS shared, created, updated, data "
+                    "FROM recipes WHERE user_id = ? ORDER BY updated DESC", (uid,)):
+                r = dict(row)
+                try:
+                    data = json.loads(r.pop("data"))
+                except ValueError:
+                    data = {}
+                if not isinstance(data.get("labels"), dict):
+                    labels.vul_aan(data)  # oudere recepten: één keer uitrekenen en bewaren
+                    bijwerken.append((json.dumps(data, ensure_ascii=False), r["id"]))
+                r["tijd"] = labels.tijd(data)
+                r["labels"] = {k: v for k, v in data["labels"].items() if k != "handmatig"}
+                r["zoek"] = labels.zoektekst(data)
+                r["porties"] = data.get("servings")
+                recipes.append(r)
+            if bijwerken:
+                c.executemany("UPDATE recipes SET data = ? WHERE id = ?", bijwerken)
+        return {"folders": self.folders(uid), "recipes": recipes, "diners": self.diners(uid)}
+
+    # --------------------------------------------------------------- diners
+
+    def diners(self, uid):
+        """Kort: voor de zijbalk."""
+        uit = []
+        with self.connect() as c:
+            for row in c.execute("SELECT id, titel, data, created, updated FROM diners WHERE user_id = ? ORDER BY updated DESC",
+                                 (uid,)):
+                try:
+                    data = json.loads(row["data"])
+                except ValueError:
+                    data = {}
+                uit.append({"id": row["id"], "titel": row["titel"], "personen": data.get("personen"),
+                            "gangen": [{"naam": g.get("naam", ""), "titel": (g.get("recept") or {}).get("title", "")}
+                                       for g in data.get("gangen") or []],
+                            "created": row["created"], "updated": row["updated"]})
+        return uit
+
+    def count_diners(self, uid):
+        with self.connect() as c:
+            return c.execute("SELECT COUNT(*) FROM diners WHERE user_id = ?", (uid,)).fetchone()[0]
+
+    def save_diner(self, uid, diner):
+        did = new_id(8)
+        t = now()
+        with self.connect() as c:
+            c.execute("INSERT INTO diners (id, user_id, titel, data, created, updated) VALUES (?, ?, ?, ?, ?, ?)",
+                      (did, uid, diner["titel"], json.dumps(diner, ensure_ascii=False), t, t))
+        return did
+
+    def get_diner(self, uid, did):
+        """Het diner, met de nieuwste versie van recepten die in je receptenboek staan."""
+        with self.connect() as c:
+            row = c.execute("SELECT id, data, created, updated FROM diners WHERE id = ? AND user_id = ?", (did, uid)).fetchone()
+            if not row:
+                return None
+            data = json.loads(row["data"])
+            for g in data.get("gangen") or []:
+                if g.get("recept_id"):
+                    r = c.execute("SELECT data FROM recipes WHERE id = ? AND user_id = ?", (g["recept_id"], uid)).fetchone()
+                    if r:
+                        g["recept"] = json.loads(r["data"])
+                    else:
+                        g["recept_id"] = None  # intussen weggegooid: de kopie in het diner blijft
+        return {"id": row["id"], "diner": data, "created": row["created"], "updated": row["updated"]}
+
+    def update_diner(self, uid, did, diner):
+        with self.connect() as c:
+            cur = c.execute("UPDATE diners SET titel = ?, data = ?, updated = ? WHERE id = ? AND user_id = ?",
+                            (diner["titel"], json.dumps(diner, ensure_ascii=False), now(), did, uid))
+            return cur.rowcount > 0
+
+    def delete_diner(self, uid, did):
+        with self.connect() as c:
+            return c.execute("DELETE FROM diners WHERE id = ? AND user_id = ?", (did, uid)).rowcount > 0
+
+    def count_recipes(self, uid):
+        with self.connect() as c:
+            return c.execute("SELECT COUNT(*) FROM recipes WHERE user_id = ?", (uid,)).fetchone()[0]
 
     def save_recipe(self, uid, recipe, folder_id=None):
         rid = new_id(8)

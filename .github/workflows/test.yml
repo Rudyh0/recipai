@@ -7,10 +7,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 20 }
-      - name: Omrekenen (JavaScript)
-        run: node --test tests/units.test.mjs
-      - name: Uitlezen, vertalen en taalmodel (Python 3.10, zoals Ubuntu 22.04)
-        run: cd server && python3 -m unittest tests/test_extract.py tests/test_vertaler.py tests/test_taalmodel.py tests/test_browserhulp.py tests/test_doorsturen.py
+      - name: Omrekenen en boodschappenlijst (JavaScript)
+        run: node --test tests/units.test.mjs tests/boodschappen.test.mjs
+      - name: PDF en oude Word-bestanden (Poppler, antiword)
+        run: sudo apt-get install -y -q poppler-utils antiword >/dev/null
+      - name: Uitlezen, vertalen, taalmodel, diners en bestanden (Python 3.10, zoals Ubuntu 22.04)
+        run: cd server && python3 -m unittest tests/test_extract.py tests/test_vertaler.py tests/test_taalmodel.py tests/test_browserhulp.py tests/test_doorsturen.py tests/test_diners.py tests/test_bestanden.py
       - name: API end-to-end
         run: |
           python3 -m http.server 8801 --directory server/tests/fixtures --bind 127.0.0.1 &
@@ -25,10 +27,11 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
-      - name: Playwright en Chromium
+      - name: Playwright en Chromium (en het lezen van foto's, voor de test met een kookboekfoto)
         run: |
-          python3 -m pip install --user --only-binary ':all:' -r server/requirements-browser.txt
+          python3 -m pip install --user --only-binary ':all:' -r server/requirements-browser.txt -r server/requirements-lezen.txt
           python3 -m playwright install --with-deps chromium
+          sudo apt-get install -y -q fonts-dejavu-core poppler-utils >/dev/null
       - name: Browserhulp
         run: cd server && RECIPAI_BROWSERHULP_VERPLICHT=1 python3 -m unittest -v tests/test_browserhulp.py
       - name: De app in een browser
@@ -45,3 +48,22 @@ jobs:
         run: cd server && RECIPAI_MODELLEN=/tmp/modellen python3 -m recipai modellen --haal en-nl gmw-gmw-big de-en fr-en
       - name: Vertalen met echte modellen
         run: cd server && RECIPAI_MODELLEN=/tmp/modellen RECIPAI_MODELLEN_DOWNLOAD=0 RECIPAI_VERTALER_VERPLICHT=1 python3 -m unittest -v tests/test_vertaler_echt.py
+
+  lezen:
+    # Foto's van kookboeken lezen (OCR), op beide Ubuntu-versies (Python 3.10 en 3.12), met PDF's en Word
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Onderdelen (zoals de installer ze zet)
+        run: |
+          sudo apt-get install -y -q poppler-utils antiword fonts-dejavu-core python3-venv >/dev/null
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install -q --only-binary ':all:' -r server/requirements-lezen.txt
+      - name: Zelftest
+        run: cd server && /tmp/venv/bin/python3 -m recipai bestand --test
+      - name: Foto's, gescande PDF's, Word, OpenDocument, RTF en tekst
+        run: cd server && RECIPAI_OCR_VERPLICHT=1 /tmp/venv/bin/python3 -m unittest -v tests/test_bestanden.py

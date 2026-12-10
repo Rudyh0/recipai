@@ -18,11 +18,11 @@ from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from . import VERSION, ai, archief, browserhulp, translate
+from . import VERSION, ai, archief, bestanden, browserhulp, labels, ocr, translate
 from .db import DB
 from .extract import extract_from_text, extract_recipe, page_text
 from .fetch import FetchError, fetch_html, normalise_url
-from .model import sanitize_recipe
+from .model import sanitize_diner, sanitize_recipe
 
 COOKIE = "recipai_sessie"
 MAX_BODY = 1024 * 1024
@@ -71,7 +71,9 @@ LIMITS = {
     "translate": (60, 600),
     "browser": (30, 600),
     "share": (30, 3600),
+    "bestand": (30, 600),
 }
+MAX_UPLOAD = 40 * 1024 * 1024
 
 
 # ----------------------------------------------------------------------------- server
@@ -132,6 +134,7 @@ class App:
         self.trust_proxy = trust_proxy
         self.limiter = RateLimiter()
         self.vertaaltaken = Vertaaltaken(self.db)
+        self.bestandtaken = bestanden.Bestandtaken()
         self.paginas = {}  # code -> (tijd, url, html): pagina's die een browser doorstuurde, kort bewaard
         self.paginas_lock = threading.Lock()
         with open(os.path.join(TEMPLATES, "share.html"), encoding="utf-8") as f:
@@ -301,7 +304,7 @@ def make_handler(app):
 
             if key == ("GET", "status"):
                 return self.send(200, {"ok": True, "version": VERSION, "ai": ai.enabled(), "translate": translate.enabled(),
-                                   "translate_beste": translate.beste_beschikbaar(),
+                                   "translate_beste": translate.beste_beschikbaar(), "ocr": ocr.beschikbaar(),
                                        "registration": app.registration})
 
             # Account
@@ -335,6 +338,10 @@ def make_handler(app):
                 return self.import_text()
             if key == ("POST", "translate"):
                 return self.translate()
+            if key == ("POST", "bestand") and n == 1:
+                return self.bestand()
+            if method == "GET" and n == 2 and parts[0] == "bestand":
+                return self.bestand_stand(parts[1])
             if method == "GET" and n == 2 and parts[0] == "translate":
                 t = app.vertaaltaken.stand(parts[1])
                 if not t:
@@ -372,6 +379,39 @@ def make_handler(app):
                 if not r:
                     raise ApiError(404, "not_found")
                 return self.send(200, {"recipe": r})
+
+            # Diners: meerdere recepten bij elkaar, met één boodschappenlijst
+            if key == ("POST", "diners") and n == 1:
+                uid = self.need_user()["id"]
+                try:
+                    diner = sanitize_diner(self.body().get("diner"))
+                except ValueError as e:
+                    raise ApiError(400, str(e)) from e
+                if app.db.count_diners(uid) >= 500:
+                    raise ApiError(400, "too_many")
+                return self.send(200, {"id": app.db.save_diner(uid, diner), "diner": diner})
+            if key == ("GET", "diners") and n == 1:
+                return self.send(200, {"diners": app.db.diners(self.need_user()["id"])})
+            if parts[:1] == ["diners"] and n == 2:
+                uid = self.need_user()["id"]
+                if method == "GET":
+                    d = app.db.get_diner(uid, parts[1])
+                    if not d:
+                        raise ApiError(404, "not_found")
+                    return self.send(200, d)
+                if method in ("PUT", "PATCH"):
+                    try:
+                        diner = sanitize_diner(self.body().get("diner"))
+                    except ValueError as e:
+                        raise ApiError(400, str(e)) from e
+                    if not app.db.update_diner(uid, parts[1], diner):
+                        raise ApiError(404, "not_found")
+                    return self.send(200, app.db.get_diner(uid, parts[1]))
+                if method == "DELETE":
+                    if not app.db.delete_diner(uid, parts[1]):
+                        raise ApiError(404, "not_found")
+                    return self.send(200, {"ok": True})
+                raise ApiError(405, "method")
 
             # Mappen
             if key == ("POST", "folders") and n == 1:
@@ -686,6 +726,66 @@ def make_handler(app):
                 url = ""
             return self.send(200, {"recipe": self._doorgestuurd(html_text, url)})
 
+        # ------------------------------------------------------------ bestanden (foto's, PDF, Word)
+
+        def formulier(self, max_bytes):
+            """multipart/form-data -> {"velden": {naam: tekst}, "bestanden": [(bestandsnaam, bytes)]}"""
+            from email.parser import BytesParser
+            from email.policy import HTTP
+            ctype = self.headers.get("Content-Type") or ""
+            if not ctype.lower().startswith("multipart/form-data") or "boundary=" not in ctype:
+                raise ApiError(400, "bad_form")
+            n = int(self.headers.get("Content-Length") or 0)
+            if n > max_bytes:
+                self.close_connection = True
+                raise ApiError(413, "bestand_te_groot")
+            raw = self.rfile.read(n)
+            try:
+                msg = BytesParser(policy=HTTP).parsebytes(b"Content-Type: " + ctype.encode("latin-1") + b"\r\nMIME-Version: 1.0\r\n\r\n" + raw)
+            except Exception as e:  # noqa: BLE001
+                raise ApiError(400, "bad_form") from e
+            velden, files = {}, []
+            if not msg.is_multipart():
+                raise ApiError(400, "bad_form")
+            for part in msg.iter_parts():
+                naam = part.get_param("name", header="content-disposition")
+                data = part.get_payload(decode=True) or b""
+                bestandsnaam = part.get_filename()
+                if bestandsnaam is not None:
+                    if data:
+                        files.append((bestandsnaam[:200], data))
+                elif naam:
+                    velden[naam] = data.decode("utf-8", "replace")[:2000]
+            return {"velden": velden, "bestanden": files}
+
+        def bestand(self):
+            self.limit("bestand")
+            f = self.formulier(MAX_UPLOAD)
+            if not f["bestanden"]:
+                raise ApiError(400, "geen_bestand")
+            if len(f["bestanden"]) > bestanden.MAX_BESTANDEN:
+                raise ApiError(400, "te_veel_bestanden")
+            try:
+                tid = app.bestandtaken.start(f["bestanden"])
+            except bestanden.BestandFout as e:
+                raise ApiError(429 if e.code == "te_druk" else 400, e.code) from e
+            return self.send(200, {"job": tid, "ocr": ocr.beschikbaar()})
+
+        def bestand_stand(self, tid):
+            t = app.bestandtaken.stand(tid) if re.fullmatch(r"[A-Za-z0-9_-]{8,40}", tid or "") else None
+            if not t:
+                raise ApiError(404, "not_found")
+            if t["status"] == "klaar":
+                try:
+                    recipe = {**sanitize_recipe(t["recipe"]), "method": "bestand"}
+                except ValueError as e:
+                    raise ApiError(422, "geen_recept") from e
+                recipe["lang"] = translate.detect_lang(recipe)
+                return self.send(200, {"status": "klaar", "recipe": recipe, "onzeker": t.get("onzeker") or [], "info": t.get("info") or {}})
+            if t["status"] == "mislukt":
+                return self.send(200, {"status": "mislukt", "error": t.get("error") or "bestand_onleesbaar"})
+            return self.send(200, {"status": t["status"], "stap": t.get("stap"), "pagina": t.get("pagina"), "van": t.get("van")})
+
         def import_text(self):
             self.limit("import")
             text = str(self.body().get("text") or "")[:60000]
@@ -750,8 +850,9 @@ def make_handler(app):
             fid = b.get("folder_id") or None
             if fid and not app.db.folder_owned(uid, fid):
                 fid = None
-            if len(app.db.library(uid)["recipes"]) >= 5000:
+            if app.db.count_recipes(uid) >= 5000:
                 raise ApiError(400, "too_many")
+            labels.vul_aan(r)
             rid = app.db.save_recipe(uid, r, fid)
             return self.send(200, {"id": rid, "recipe": r})
 
@@ -767,7 +868,7 @@ def make_handler(app):
                 recipe = None
                 if "recipe" in b:
                     try:
-                        recipe = sanitize_recipe(b["recipe"])
+                        recipe = labels.vul_aan(sanitize_recipe(b["recipe"]))
                     except ValueError as e:
                         raise ApiError(400, str(e)) from e
                 folder = False

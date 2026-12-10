@@ -5,13 +5,15 @@ import { icon, LOGO } from './icons.js';
 import { t, errorText, getLang, setLang, applyI18n, getSystem, setSystem, getTheme, setTheme, applyTheme, getAutoTranslate, setAutoTranslate } from './i18n.js';
 import { RecipeView, unitSwitch } from './render.js';
 import { LiveEditor } from './editor.js';
+import { zoekPaneel } from './zoeken.js';
+import { dinerPagina, modusSchakelaar, leegDiner, huidigConcept, zetConcept } from './diner.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 
 const state = {
   user: null,
   status: { ai: false, registration: true },
-  library: { folders: [], recipes: [] },
+  library: { folders: [], recipes: [], diners: [] },
   current: null, // { recipe, id, folder_id, share_token, url, original }
   view: 'home',
   system: getSystem(),
@@ -36,7 +38,7 @@ async function init() {
     api('GET', 'me').catch(() => ({ user: null })),
   ]);
   state.status = { ai: !!status.ai, translate: !!status.translate, translate_beste: !!status.translate_beste,
-    registration: status.registration !== false };
+    registration: status.registration !== false, ocr: !!status.ocr };
   if (me.user) adoptUser(me.user);
   if (state.user) await loadLibrary();
   renderSidebar();
@@ -54,7 +56,7 @@ async function loadLibrary() {
   try {
     state.library = await api('GET', 'library');
   } catch (e) {
-    if (e.status === 401) { state.user = null; state.library = { folders: [], recipes: [] }; }
+    if (e.status === 401) { state.user = null; state.library = { folders: [], recipes: [], diners: [] }; }
   }
 }
 
@@ -72,6 +74,7 @@ function buildShell() {
     h('nav', { class: 'sb-nav' },
       h('a', { href: '/', class: 'sb-item', 'data-link': '' }, h('span', { html: icon('newRecipe') }), h('span', { 'data-i18n': 'nav.new' })),
       h('button', { class: 'sb-item', id: 'nav-search', onclick: openSearch }, h('span', { html: icon('search') }), h('span', { 'data-i18n': 'nav.search' })),
+      h('a', { href: '/diner', class: 'sb-item', id: 'nav-diner', 'data-link': '' }, h('span', { html: icon('utensils') }), h('span', { 'data-i18n': 'nav.diner' })),
       h('a', { href: '/create', class: 'sb-item', 'data-link': '' }, h('span', { html: icon('pencilBook') }), h('span', { 'data-i18n': 'nav.create' }))),
     h('div', { class: 'sb-search', id: 'sb-search', hidden: true },
       h('span', { html: icon('search') }),
@@ -99,8 +102,14 @@ function buildShell() {
   });
   composerSwitch = unitSwitch(state.system, (s) => changeSystem(s));
   const send = h('button', { type: 'submit', class: 'send', 'aria-label': 'OK', html: icon('arrowUp') });
+  const plus = h('button', { type: 'button', class: 'composer-plus', 'aria-label': t('bestand.toevoegen'), title: t('bestand.toevoegen'), html: icon('plus') });
+  plus.addEventListener('click', () => openMenu(plus, [
+    { icon: 'camera', label: t('bestand.foto'), onclick: () => kiesBestanden('image/*') },
+    { icon: 'file', label: t('bestand.document'), onclick: () => kiesBestanden('.pdf,.docx,.doc,.odt,.rtf,.txt,.md,.html,.htm,application/pdf') },
+    { icon: 'paste', label: t('home.paste'), onclick: openPaste },
+  ], { up: composer.classList.contains('docked') }));
   composer = h('form', { class: 'composer', onsubmit: (e) => { e.preventDefault(); submitComposer(); } },
-    h('span', { class: 'composer-icon', html: icon('link') }), composerInput, composerSwitch, send);
+    plus, composerInput, composerSwitch, send);
   composerInput.addEventListener('input', () => composer.classList.toggle('has-text', !!composerInput.value.trim()));
 
   const collapsed = localStorage.getItem('recipai.sidebar') === 'closed';
@@ -176,6 +185,9 @@ function route() {
     return viewError(new ApiError(/^[a-z_]{2,30}$/.test(code) ? code : 'generic', 422, {}), null);
   }
   if (path === '/ontvang') return viewOntvang();
+  if (path === '/zoeken') return viewZoeken();
+  if (path === '/diner') return viewDiner(null, q.get('gang'));
+  if ((m = path.match(/^\/diner\/([A-Za-z0-9]+)$/))) return viewDiner(m[1], q.get('gang'));
   if ((m = path.match(/^\/recipe\/([A-Za-z0-9]+)$/))) return openSaved(m[1]);
   if (path === '/create') return viewEditor(null);
   if ((m = path.match(/^\/edit\/([A-Za-z0-9]+)$/))) return openSaved(m[1], true);
@@ -222,6 +234,7 @@ function viewHome() {
   composer.classList.remove('has-text');
   homeEl = h('div', { class: 'home' },
     h('h1', { class: 'home-title' }, t('home.title')),
+    modusSchakelaar('recept', () => navigate('/diner')),
     composer,
     h('p', { class: 'home-hint' }, t('home.hint'), ' ',
       h('button', { class: 'link-btn', onclick: openPaste }, h('span', { html: icon('paste') }), t('home.paste'))));
@@ -356,18 +369,23 @@ function showRecipe(cur, keepScroll = false) {
     h('span', { html: icon('edit') }), h('span', { class: 'label' }, t('live.edit'))));
   const scroll = $('#content').scrollTop;
   recipeView = new RecipeView(r, {
-    system: state.system, lang: getLang(), onSystem: (s) => changeSystem(s), extraTools: extra, verfijnen: !!cur.verfijnen,
+    system: state.system, lang: getLang(), onSystem: (s) => changeSystem(s), extraTools: extra, verfijnen: !!cur.verfijnen, servings: cur.servings,
     onShowOriginal: cur.original ? () => showRecipe({ ...cur, recipe: cur.original, original: null, noAuto: true }, true) : null,
   });
   const thread = h('div', { class: 'thread recipe-thread' });
-  if (cur.url && !cur.id) thread.append(userBubble(cur.url));
+  if (cur.diner) {
+    const { d, g } = cur.diner;
+    thread.append(h('a', { class: 'diner-terug no-print', href: dinerPad(d), 'data-link': '' },
+      h('span', { class: 'terug-pijl', html: icon('chevronRight') }), h('span', null, t('diner.terug', { titel: d.titel || t('diner.standaardTitel') })),
+      g.naam ? h('span', { class: 'muted' }, ` · ${g.naam}`) : null));
+  } else if (cur.url && !cur.id) thread.append(userBubble(cur.url));
   thread.append(recipeView.el);
   $('#content').className = 'content';
   $('#content').replaceChildren(thread);
   if (keepScroll) $('#content').scrollTop = scroll;
   else $('#content').scrollTop = 0;
-  // Bij een opgeslagen recept geen invoerbalk onderin: rustiger bij het koken.
-  placeComposer(cur.id ? 'none' : 'dock');
+  // Bij een opgeslagen recept (of een gerecht uit een diner) geen invoerbalk onderin: rustiger bij het koken.
+  placeComposer(cur.id || cur.diner ? 'none' : 'dock');
   renderRecipeActions();
   // Recept in een andere taal? Meteen vertalen (de maten blijven zoals ze zijn).
   if (foreign && !cur.original && !cur.noAuto && state.status.translate && getAutoTranslate()) {
@@ -389,6 +407,7 @@ function renderRecipeActions() {
     const items = [
       { icon: 'edit', label: t('recipe.edit'), onclick: () => showRecipe({ ...cur, bewerken: true, verfijnen: false }, true) },
       saved ? { icon: 'move', label: t('recipe.move'), onclick: () => moveDialog(cur.id) } : null,
+      cur.diner ? null : { icon: 'utensils', label: t('diner.toevoegen'), onclick: () => aanDinerToevoegen(cur) },
       { icon: 'print', label: t('recipe.print'), onclick: () => window.print() },
       safeUrl(cur.recipe.source_url) ? { icon: 'external', label: t('recipe.original'), onclick: () => window.open(cur.recipe.source_url, '_blank', 'noopener,noreferrer') } : null,
       saved ? { sep: true } : null,
@@ -451,12 +470,14 @@ function showLiveEditor(cur) {
       if (cur.id) {
         const d = await api('PATCH', `recipes/${cur.id}`, { recipe });
         liveEditor = null;
+        if (cur.diner) { cur.diner.g.recept = d.recipe; cur.diner.d.vuil = true; }
         showRecipe({ ...cur, recipe: d.recipe, bewerken: false, verfijnen: false }, true);
         await loadLibrary();
         renderSidebar();
         toast(t('live.saved'));
       } else {
         liveEditor = null;
+        if (cur.diner) { cur.diner.g.recept = recipe; cur.diner.d.vuil = true; }
         showRecipe({ ...cur, recipe, bewerken: false, verfijnen: false }, true);
         toast(t('live.applied'));
       }
@@ -542,7 +563,10 @@ async function saveCurrent() {
   try {
     const res = await api('POST', 'recipes', { recipe: cur.recipe });
     cur.id = res.id;
-    history.replaceState(null, '', `/recipe/${res.id}`);
+    if (cur.diner) {
+      cur.diner.g.recept_id = res.id;
+      cur.diner.d.vuil = true;
+    } else history.replaceState(null, '', `/recipe/${res.id}`);
     await loadLibrary();
     renderSidebar();
     showRecipe(cur, true);
@@ -601,11 +625,24 @@ function deleteRecipe(id, title) {
 
 function openSearch() {
   if (!state.user) { openAuth('login'); return; }
-  $('#sb-search').hidden = false;
-  state.search = '';
-  $('#sb-search-input').value = '';
-  $('#sb-search-input').focus();
-  renderLibrary();
+  closeMobileSidebar();
+  navigate('/zoeken');
+}
+
+// Zoeken in je eigen receptenboek: op naam of ingrediënt, tijd, gang, soort, keuken en dieet.
+function viewZoeken() {
+  if (!state.user) { history.replaceState(null, '', '/'); viewHome(); openAuth('login'); return; }
+  state.view = 'zoeken';
+  state.current = null;
+  recipeView = null;
+  markActive();
+  const paneel = zoekPaneel(state.library.recipes, { kies: (r) => navigate(`/recipe/${r.id}`) });
+  $('#content').className = 'content';
+  $('#content').replaceChildren(h('div', { class: 'thread zoek-pagina' }, h('h1', { class: 'page-title' }, t('zoek.title')), paneel));
+  placeComposer('none');
+  setTop();
+  document.title = `${t('zoek.title')} · RecipAI`;
+  if (!isMobile()) setTimeout(() => paneel.focusZoek(), 30);
 }
 
 function closeSearch() {
@@ -622,6 +659,8 @@ function renderSidebar() {
 function markActive() {
   document.querySelectorAll('.sb-recipe.active').forEach((x) => x.classList.remove('active'));
   if (state.current?.id) document.querySelectorAll(`.sb-recipe[data-id="${state.current.id}"]`).forEach((x) => x.classList.add('active'));
+  const dm = location.pathname.match(/^\/diner\/([A-Za-z0-9]+)/);
+  if (dm) document.querySelectorAll(`.sb-diner[data-diner="${dm[1]}"]`).forEach((x) => x.classList.add('active'));
 }
 
 function recipeItem(r) {
@@ -737,12 +776,30 @@ function renderLibrary() {
     folderSec.append(wrap);
   }
 
+  let dinerSec = null;
+  const diners = state.library.diners || [];
+  if (diners.length) {
+    dinerSec = h('div', { class: 'sb-section sb-diners' }, h('div', { class: 'sb-head' }, h('span', null, t('nav.diners'))));
+    for (const x of diners) {
+      const a = h('a', { href: `/diner/${x.id}`, class: 'sb-recipe sb-diner', 'data-link': '', dataset: { diner: x.id } },
+        h('span', { class: 'f-ic', html: icon('utensils') }), h('span', { class: 'sb-label' }, x.titel));
+      const more = h('button', { class: 'sb-more', 'aria-label': t('recipe.more'), html: icon('more') });
+      more.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openMenu(more, [{ icon: 'trash', label: t('diner.weg'), danger: true, onclick: () => verwijderDiner(x.id, x.titel) }]);
+      });
+      a.append(more);
+      if (location.pathname === `/diner/${x.id}`) a.classList.add('active');
+      dinerSec.append(a);
+    }
+  }
   const loose = recipes.filter((r) => !r.folder_id);
   const recSec = h('div', { class: 'sb-section sb-loose' },
     h('div', { class: 'sb-head' }, h('span', null, t('nav.recipes'))),
     loose.length ? loose.map(recipeItem) : (recipes.length ? null : h('p', { class: 'sb-empty' }, t('nav.empty'))));
   dropTarget(recSec, null);
-  root.replaceChildren(folderSec, recSec);
+  root.replaceChildren(...[dinerSec, folderSec, recSec].filter(Boolean));
 }
 
 function newFolderInline(sec) {
@@ -877,7 +934,7 @@ function renderAccount() {
 async function logout() {
   await api('POST', 'logout').catch(() => {});
   state.user = null;
-  state.library = { folders: [], recipes: [] };
+  state.library = { folders: [], recipes: [], diners: [] };
   renderSidebar();
   navigate('/');
 }
@@ -1198,6 +1255,285 @@ async function viewEditor(id, draft) {
   if (!id && !draft) title.focus();
 }
 
+
+// ============================================================================ diner
+
+function dinerCtx() {
+  return {
+    state, navigate, openModal, toast, openAuth, loadLibrary, renderSidebar, setTop, isMobile, leesBestanden,
+    openRecept: (g, d) => {
+      zetConcept(d);
+      const i = d.gangen.indexOf(g);
+      navigate(`${d.id ? `/diner/${d.id}` : '/diner'}?gang=${i}`);
+    },
+  };
+}
+
+function dinerPad(d) { return d?.id ? `/diner/${d.id}` : '/diner'; }
+
+async function viewDiner(id, gang) {
+  state.view = 'diner';
+  state.current = null;
+  recipeView = null;
+  placeComposer('none');
+  setTop(guestTopButtons());
+  let d = huidigConcept();
+  if (id) {
+    if (!d || d.id !== id) {
+      if (!state.user) { viewHome(); openAuth('login', { onSuccess: () => navigate(`/diner/${id}`, true) }); return; }
+      $('#content').className = 'content';
+      $('#content').replaceChildren(h('div', { class: 'thread' }, h('div', { class: 'thinking' }, h('div', { class: 'assistant-mark', html: LOGO }), h('div', { class: 'shimmer' }, '…'))));
+      try {
+        const res = await api('GET', `diners/${id}`);
+        d = { ...res.diner, id: res.id };
+      } catch (e) {
+        if (e.status === 404) { zetConcept(null); navigate('/diner', true); return; }
+        viewError(e, null);
+        return;
+      }
+      zetConcept(d);
+    }
+  } else if (!d || (d.id && gang == null)) {
+    // Een nieuw diner (het vorige was al bewaard)
+    d = leegDiner();
+    zetConcept(d);
+  }
+  // Een gerecht uit het diner bekijken
+  if (gang != null && d.gangen[Number(gang)]?.recept) {
+    const g = d.gangen[Number(gang)];
+    showRecipe({ recipe: g.recept, id: g.recept_id || null, servings: d.personen, diner: { d, g } });
+    return;
+  }
+  if (gang != null) history.replaceState(null, '', dinerPad(d));
+  markActive();
+  const pagina = dinerPagina(dinerCtx(), d);
+  $('#content').className = 'content';
+  $('#content').replaceChildren(h('div', { class: 'diner-modus-rij' }, modusSchakelaar('diner', () => navigate('/'))), pagina);
+  $('#content').scrollTop = 0;
+  const knoppen = [];
+  if (!state.user) {
+    knoppen.push(h('button', { class: 'btn btn-light', onclick: () => openAuth('login', { reason: t('diner.bewaarInloggen'), onSuccess: () => pagina.bewaarNu() }) },
+      h('span', { html: icon('bookmark') }), t('recipe.save')));
+  }
+  const meer = h('button', { class: 'icon-btn', 'aria-label': t('recipe.more'), title: t('recipe.more'), html: icon('more') });
+  meer.addEventListener('click', () => openMenu(meer, [
+    { icon: 'cart', label: t('diner.boodschappen'), onclick: () => pagina.toonLijst() },
+    { icon: 'plus', label: t('diner.nieuw'), onclick: () => { zetConcept(leegDiner()); navigate('/diner'); } },
+    d.id ? { sep: true } : null,
+    d.id ? { icon: 'trash', label: t('diner.weg'), danger: true, onclick: () => verwijderDiner(d.id, d.titel) } : null,
+  ]));
+  setTop(...knoppen, meer);
+  document.title = `${d.titel || t('diner.standaardTitel')} · RecipAI`;
+  if (d.vuil) { d.vuil = false; pagina.bewaarNu?.(); }
+}
+
+function verwijderDiner(id, titel) {
+  confirmDialog({
+    title: t('diner.weg'),
+    text: t('diner.wegTekst', { naam: titel || t('diner.standaardTitel') }),
+    confirm: t('confirm.delete'),
+    danger: true,
+    onConfirm: async () => {
+      try {
+        await api('DELETE', `diners/${id}`);
+        if (huidigConcept()?.id === id) zetConcept(null);
+        await loadLibrary();
+        renderSidebar();
+        toast(t('diner.weggegooid'));
+        if (location.pathname === `/diner/${id}`) navigate('/diner', true);
+      } catch (e) { toast(errorText(e.code)); }
+    },
+  });
+}
+
+// Een recept aan een diner toevoegen: aan het diner waar je mee bezig bent, een bewaard diner, of een nieuw.
+function aanDinerToevoegen(cur) {
+  const concept = huidigConcept();
+  const lijst = h('div', { class: 'pick-list' });
+  const kies = async (welk) => {
+    m.close();
+    let d = welk;
+    if (welk === 'nieuw') d = leegDiner();
+    else if (welk && welk.id && !welk.gangen?.[0]?.hasOwnProperty('recept')) {
+      try { const res = await api('GET', `diners/${welk.id}`); d = { ...res.diner, id: res.id }; } catch (e) { toast(errorText(e.code)); return; }
+    }
+    kiesGang(d, cur);
+  };
+  if (concept && !concept.id && concept.gangen.some((g) => g.recept)) {
+    lijst.append(h('button', { class: 'pick', onclick: () => kies(concept) }, h('span', { html: icon('utensils') }), h('span', null, concept.titel || t('diner.concept'))));
+  }
+  for (const x of state.library.diners || []) {
+    lijst.append(h('button', { class: 'pick', onclick: () => kies(concept?.id === x.id ? concept : x) }, h('span', { html: icon('utensils') }), h('span', null, x.titel)));
+  }
+  lijst.append(h('button', { class: 'pick pick-new', onclick: () => kies('nieuw') }, h('span', { html: icon('plus') }), t('diner.nieuw')));
+  const m = openModal({ title: t('diner.toevoegenAan'), body: lijst, small: true });
+}
+
+function kiesGang(d, cur) {
+  const lijst = h('div', { class: 'pick-list' });
+  const zet = (g) => {
+    m.close();
+    g.recept = cur.recipe;
+    g.recept_id = cur.id || null;
+    g.bron = cur.url || cur.recipe.source_url || '';
+    d.vuil = true;
+    zetConcept(d);
+    navigate(dinerPad(d));
+  };
+  for (const g of d.gangen) {
+    lijst.append(h('button', { class: 'pick', onclick: () => zet(g) }, h('span', { html: icon(g.recept ? 'check' : 'utensils') }),
+      h('span', null, g.naam || t('diner.gang'), g.recept ? h('span', { class: 'muted small' }, ` · ${t('diner.vervangt', { titel: g.recept.title })}`) : null)));
+  }
+  lijst.append(h('button', { class: 'pick pick-new', onclick: () => { const g = { naam: '', recept: null, recept_id: null, bron: '' }; d.gangen.push(g); zet(g); } },
+    h('span', { html: icon('plus') }), t('diner.gangToevoegen')));
+  const m = openModal({ title: t('diner.welkeGang'), body: lijst, small: true });
+}
+
+// ============================================================================ foto's, PDF en Word
+
+let bestandInput = null;
+function kiesBestanden(accept) {
+  bestandInput?.remove();
+  bestandInput = h('input', { type: 'file', multiple: true, accept, hidden: true });
+  bestandInput.addEventListener('change', () => {
+    const files = [...bestandInput.files];
+    bestandInput.remove();
+    if (files.length) viewBestanden(files);
+  });
+  document.body.append(bestandInput);
+  bestandInput.click();
+}
+
+// Een foto verkleinen tot hij snel verstuurd is maar nog goed te lezen (3000 pixels aan de lange kant is ruim).
+// Draait hem meteen goed (EXIF) en maakt van een iPhone-foto (HEIC) een JPEG, als de browser dat kan lezen.
+async function verkleinFoto(file) {
+  if (!file.type.startsWith('image/') || file.type === 'image/gif') return file;
+  try {
+    const bm = await createImageBitmap(file);
+    const max = 3000;
+    const f = Math.min(1, max / Math.max(bm.width, bm.height));
+    if (f === 1 && file.size < 2.5e6 && /jpe?g|png/.test(file.type)) { bm.close?.(); return file; }
+    const c = document.createElement('canvas');
+    c.width = Math.round(bm.width * f);
+    c.height = Math.round(bm.height * f);
+    c.getContext('2d').drawImage(bm, 0, 0, c.width, c.height);
+    bm.close?.();
+    const blob = await new Promise((ok) => { c.toBlob(ok, 'image/jpeg', 0.92); });
+    return blob ? new File([blob], (file.name || 'foto').replace(/\.\w+$/, '') + '.jpg', { type: 'image/jpeg' }) : file;
+  } catch {
+    return file; // de server probeert het zelf
+  }
+}
+
+const STAP_TEKST = { wacht: 'bestand.wacht', start: 'bestand.start', pdf: 'bestand.pdf', rechtzetten: 'bestand.rechtzetten', lezen: 'bestand.lezen', nakijken: 'bestand.nakijken', opbouwen: 'bestand.opbouwen' };
+
+// Bestanden naar de server, en wachten tot ze gelezen zijn. Geeft { recipe, onzeker, info }.
+async function leesBestanden(files, { voortgang } = {}) {
+  if (files.length > 12) throw new ApiError('te_veel_bestanden', 400);
+  voortgang?.(t('bestand.versturen'));
+  const fd = new FormData();
+  for (const f of files) {
+    const klaar = await verkleinFoto(f);
+    fd.append('bestand', klaar, klaar.name || 'bestand');
+  }
+  let res;
+  try {
+    res = await fetch('/api/bestand', { method: 'POST', body: fd, headers: { 'X-RecipAI': '1' }, credentials: 'same-origin' });
+  } catch { throw new ApiError('network', 0); }
+  let data = null;
+  try { data = await res.json(); } catch { /* */ }
+  if (!res.ok) {
+    if (res.status === 413) throw new ApiError('bestand_te_groot', 413);
+    throw new ApiError(data?.error || 'generic', res.status);
+  }
+  const job = data.job;
+  const start = Date.now();
+  for (;;) {
+    await new Promise((ok) => { setTimeout(ok, 900); });
+    const st = await api('GET', `bestand/${job}`);
+    if (st.status === 'klaar') return st;
+    if (st.status === 'mislukt') throw new ApiError(st.error || 'bestand_onleesbaar', 422);
+    if (st.stap === 'pagina') voortgang?.(t('bestand.pagina', { n: st.pagina, van: st.van }));
+    else voortgang?.(t(STAP_TEKST[st.stap] || 'bestand.start'));
+    if (Date.now() - start > 15 * 60 * 1000) throw new ApiError('timeout', 504);
+  }
+}
+
+// Foto's of een document uitlezen, met voortgang in het gesprek, en daarna het recept nakijken naast de foto.
+async function viewBestanden(files, { klaar } = {}) {
+  const seq = ++importSeq;
+  state.view = 'loading';
+  state.current = null;
+  recipeView = null;
+  markActive();
+  placeComposer('dock');
+  const fotos = files.filter((f) => f.type.startsWith('image/')).map((f) => ({ url: URL.createObjectURL(f), naam: f.name }));
+  const bubbel = h('div', { class: 'bubble-row' }, h('div', { class: 'bubble bestand-bubbel' },
+    fotos.length ? h('div', { class: 'bestand-duimen' }, fotos.slice(0, 6).map((x) => h('img', { src: x.url, alt: '' }))) : null,
+    files.filter((f) => !f.type.startsWith('image/')).map((f) => h('div', { class: 'bestand-naam' }, h('span', { html: icon('file') }), f.name))));
+  const status = h('div', { class: 'shimmer' }, t('bestand.versturen'));
+  $('#content').className = 'content';
+  $('#content').replaceChildren(h('div', { class: 'thread' }, bubbel, h('div', { class: 'thinking' }, h('div', { class: 'assistant-mark', html: LOGO }), h('div', null, status))));
+  try {
+    const res = await leesBestanden(files, { voortgang: (tekst) => { if (seq === importSeq) status.textContent = tekst; } });
+    if (seq !== importSeq) return;
+    viewBeoordeel(res, fotos, { klaar });
+  } catch (e) {
+    if (seq !== importSeq) return;
+    viewError(e, null);
+  }
+}
+
+// Nakijken: het recept in de bewerker, met de twijfelachtige regels gemarkeerd en de foto ernaast.
+function viewBeoordeel(res, fotos, { klaar } = {}) {
+  state.view = 'edit';
+  recipeView = null;
+  const recipe = res.recipe;
+  const onzeker = res.onzeker || [];
+  liveEditor = new LiveEditor(recipe, { system: state.system, lang: getLang(), markeer: onzeker, zoalsGelezen: true });
+  const n = onzeker.length;
+  const kop = h('div', { class: 'ed-bar beoordeel-bar no-print' }, h('span', { html: icon(n ? 'edit' : 'check') }),
+    h('span', { class: 'ed-status' }, n ? t('bestand.controleer', { n }) : t('bestand.gelezen')),
+    h('span', { class: 'ed-bar-spacer' }),
+    h('button', { type: 'button', class: 'btn btn-light', onclick: () => {
+      const r = liveEditor.recipe();
+      liveEditor = null;
+      if (klaar) { klaar(r); return; }
+      history.replaceState(null, '', '/');
+      showRecipe({ recipe: r, id: null, url: null });
+    } }, h('span', { html: icon('check') }), t('bestand.klopt')));
+  const fotoPaneel = fotos.length ? h('aside', { class: 'beoordeel-fotos' },
+    fotos.map((x) => h('button', { type: 'button', class: 'beoordeel-foto', onclick: () => openFoto(x.url) }, h('img', { src: x.url, alt: t('bestand.origineel') }))),
+    h('p', { class: 'muted small' }, t('bestand.fotoTip'))) : null;
+  const thread = h('div', { class: 'thread recipe-thread beoordeel' + (fotoPaneel ? ' met-foto' : '') }, kop,
+    h('div', { class: 'beoordeel-raster' }, fotoPaneel, h('div', { class: 'beoordeel-recept' }, liveEditor.el)));
+  $('#content').className = 'content';
+  $('#content').replaceChildren(thread);
+  $('#content').scrollTop = 0;
+  placeComposer('none');
+  setTop();
+  document.title = `${recipe.title} · RecipAI`;
+}
+
+function openFoto(url) {
+  const img = h('img', { src: url, class: 'foto-groot', alt: '' });
+  openModal({ title: t('bestand.origineel'), body: h('div', { class: 'foto-kader' }, img), className: 'modal-foto' });
+}
+
+// Bestanden op het venster laten vallen (computer)
+document.addEventListener('dragover', (e) => {
+  if ([...(e.dataTransfer?.types || [])].includes('Files')) { e.preventDefault(); document.body.classList.add('bestand-erboven'); }
+});
+document.addEventListener('dragleave', (e) => { if (!e.relatedTarget) document.body.classList.remove('bestand-erboven'); });
+document.addEventListener('drop', (e) => {
+  document.body.classList.remove('bestand-erboven');
+  const files = [...(e.dataTransfer?.files || [])];
+  if (!files.length) return;
+  e.preventDefault();
+  if (state.view === 'diner') return; // in een diner zet je een bestand in een gang
+  viewBestanden(files);
+});
+
 // ============================================================================ instellingen
 
 function seg(options, value, onChange) {
@@ -1330,7 +1666,7 @@ function openSettings() {
     } }, t('settings.changePassword'));
     const delPw = h('input', { class: 'input', type: 'password', autocomplete: 'current-password', placeholder: t('auth.password') });
     const delBtn = h('button', { class: 'btn btn-danger', onclick: async () => {
-      try { await api('DELETE', 'me', { password: delPw.value }); m.close(); state.user = null; state.library = { folders: [], recipes: [] }; renderSidebar(); navigate('/'); } catch (e) { toast(errorText(e.code)); }
+      try { await api('DELETE', 'me', { password: delPw.value }); m.close(); state.user = null; state.library = { folders: [], recipes: [], diners: [] }; renderSidebar(); navigate('/'); } catch (e) { toast(errorText(e.code)); }
     } }, t('settings.deleteAccount'));
     rows.push(
       h('div', { class: 'set-block' }, h('p', { class: 'set-label' }, t('settings.account'), h('span', { class: 'muted small' }, ' · ' + u.email)),

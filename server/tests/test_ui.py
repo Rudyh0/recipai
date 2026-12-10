@@ -28,6 +28,7 @@ from recipai import translate as T  # noqa: E402
 from recipai import web  # noqa: E402
 from test_doorsturen import NepWereld  # noqa: E402
 from test_taalmodel import NepLlama, NepSnel, Omgeving  # noqa: E402
+import test_bestanden  # noqa: E402
 
 WEB = os.path.join(os.path.dirname(__file__), "..", "..", "web")
 FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures")
@@ -228,6 +229,136 @@ class App(unittest.TestCase):
         pg.click(".ed-bar .btn-light")  # "Klaar": alleen in deze weergave
         pg.wait_for_selector("article.recipe:not(.live-edit)")
         self.assertIn("Extra stap erbij.", pg.locator(".step-list li p").first.inner_text())
+        self.assertEqual(self.fouten, [])
+
+
+    # ------------------------------------------------------------------ update 2: diner, zoeken, foto's
+
+    def recept(self, pg, titel, items, stappen=("Doen.",), **extra):
+        r = {"title": titel, "servings": extra.pop("servings", 4), "lang": "nl", "ingredient_groups": [{"name": "", "items": list(items)}],
+             "instruction_groups": [{"name": "", "steps": list(stappen)}], **extra}
+        return self.api(pg, "POST", "recipes", {"recipe": r})["id"]
+
+    def plak(self, pg, selector, tekst):
+        pg.eval_on_selector(selector, """(el, t) => { const dt = new DataTransfer(); dt.setData('text/plain', t);
+            el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); }""", tekst)
+
+    def test_dinermodus(self):
+        pg = self.pagina(viewport={"width": 1280, "height": 900})
+        self.account(pg)
+        self.recept(pg, "Tiramisu", ["4 eieren", "500 g mascarpone", "100 g suiker"], servings=6)
+        pg.goto(self.url + "/")
+        pg.click(".modus button:has-text('Diner')")
+        pg.wait_for_url("**/diner")
+        self.assertEqual(pg.locator(".gang-naam").evaluate_all("els => els.map((e) => e.value)"), ["Voorgerecht", "Hoofdgerecht", "Nagerecht"])
+        # Voorgerecht: een recept als tekst geplakt
+        self.plak(pg, ".gang:nth-child(1) .gang-invoer", "Bruschetta\n\nIngrediënten\n6 tomaten\n2 teentjes knoflook\n3 el olijfolie\n2 eieren\n\n"
+                  "Bereiding\nSnijd de tomaten en meng ze met de knoflook en de olie.")
+        pg.wait_for_selector(".gang:nth-child(1).vol", timeout=20000)
+        # Nagerecht: uit mijn eigen recepten
+        pg.click(".gang:nth-child(3) button:has-text('Uit mijn recepten')")
+        pg.click(".modal .zoek-item:has-text('Tiramisu')")
+        pg.wait_for_selector(".gang:nth-child(3).vol", timeout=10000)
+        # Hoofdgerecht weg, een eigen gang erbij
+        pg.click(".gang:nth-child(2) .gang-kop .icon-btn")
+        pg.click(".diner-nieuwe-gang")
+        pg.keyboard.type("Kaasplank")
+        self.assertEqual(pg.locator(".gang-naam").evaluate_all("els => els.map((e) => e.value)"), ["Voorgerecht", "Nagerecht", "Kaasplank"])
+        # Voor 6 personen
+        pg.click(".diner-personen button[aria-label='+']")
+        pg.click(".diner-personen button[aria-label='+']")
+        self.assertEqual(pg.locator(".diner-personen-n").inner_text(), "6")
+        pg.fill(".diner-titel", "Zaterdag")
+        # Boodschappenlijst: eieren uit twee gerechten samen, olijfolie bij "in huis"
+        pg.click(".diner-tab:has-text('Boodschappenlijst')")
+        eieren = pg.locator(".bl-item:has(.bl-naam:text-is('Eieren'))")
+        # Tiramisu is al voor 6 (4 eieren); bij de bruschetta staat niet voor hoeveel personen (dus zoals in het recept: 2)
+        self.assertEqual(eieren.locator(".bl-hoeveel").inner_text(), "6")
+        self.assertIn("Voorgerecht", pg.locator(".bl-noot").inner_text())
+        self.assertIn("Voorgerecht", eieren.locator(".bl-gangen").inner_text())
+        self.assertIn("Nagerecht", eieren.locator(".bl-gangen").inner_text())
+        self.assertEqual(pg.locator(".bl-item:has(.bl-naam:text-is('Knoflook')) .bl-hoeveel").inner_text(), "2 teentjes")
+        self.assertEqual(pg.locator(".bl-inhuis .bl-naam").evaluate_all("els => els.map((e) => e.textContent)"), ["Olijfolie"])
+        eieren.click()
+        self.assertIn("af", eieren.get_attribute("class"))
+        pg.fill(".bl-nieuw", "Bloemen")
+        pg.keyboard.press("Enter")
+        pg.wait_for_selector(".bl-rij .bl-naam:text-is('Bloemen')")
+        # Bewaard (met account): na herladen alles terug, en in de zijbalk
+        pg.wait_for_function("document.querySelector('.diner-status')?.textContent === 'Bewaard'", timeout=10000)
+        pg.wait_for_url("**/diner/*")
+        pg.reload()
+        pg.wait_for_selector(".gang.vol")
+        self.assertEqual(pg.locator(".diner-titel").input_value(), "Zaterdag")
+        self.assertEqual(pg.locator(".gang-titel").all_inner_texts(), ["Bruschetta", "Tiramisu"])
+        self.assertEqual(pg.locator(".sb-diner .sb-label").all_inner_texts(), ["Zaterdag"])
+        pg.click(".diner-tab:has-text('Boodschappenlijst')")
+        self.assertIn("af", pg.locator(".bl-item:has(.bl-naam:text-is('Eieren'))").get_attribute("class"))
+        # Een gerecht openen (voor 6 personen) en terug
+        pg.click(".diner-tab:has-text('Menu')")
+        pg.locator(".gang-recept").first.click()
+        pg.wait_for_selector("h1.recipe-title")
+        self.assertIn("Terug naar Zaterdag", pg.locator(".diner-terug").inner_text())
+        pg.click(".diner-terug")
+        pg.wait_for_selector(".gang.vol")
+        self.assertEqual(self.fouten, [])
+
+    def test_recept_aan_diner_toevoegen(self):
+        pg = self.pagina(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+        self.account(pg)
+        rid = self.recept(pg, "Pannenkoeken", ["250 g bloem", "500 ml melk", "2 eieren"])
+        pg.goto(f"{self.url}/recipe/{rid}")
+        pg.wait_for_selector("h1.recipe-title")
+        pg.click("#top-actions .icon-btn[aria-label='Meer']")
+        pg.click(".menu-item:has-text('Aan een diner toevoegen')")
+        pg.click(".modal .pick-new")  # nieuw diner
+        pg.click(".modal .pick:has-text('Nagerecht')")
+        pg.wait_for_selector(".gang.vol")
+        self.assertEqual(pg.locator(".gang.vol .gang-titel").inner_text(), "Pannenkoeken")
+        pg.wait_for_url("**/diner/*", timeout=10000)
+        self.assertEqual(self.fouten, [])
+
+    def test_zoeken_in_je_recepten(self):
+        pg = self.pagina(viewport={"width": 1280, "height": 900})
+        self.account(pg)
+        self.recept(pg, "Spaghetti carbonara", ["400 g spaghetti", "150 g guanciale", "4 eidooiers"], prep_min=10, cook_min=15)
+        self.recept(pg, "Griekse salade", ["4 tomaten", "1 komkommer", "200 g feta"], total_min=15)
+        self.recept(pg, "Erwtensoep", ["500 g spliterwten", "1 rookworst"], total_min=150)
+        pg.goto(self.url + "/zoeken")
+        pg.wait_for_selector(".zoek-item")
+        self.assertEqual(pg.locator(".zoek-item").count(), 3)
+        pg.click(".chip:has-text('Italiaans')")
+        self.assertEqual(pg.locator(".zoek-titel").all_inner_texts(), ["Spaghetti carbonara"])
+        pg.click(".chip:has-text('Italiaans')")
+        pg.click(".chip:has-text('tot 30 min')")
+        self.assertEqual(sorted(pg.locator(".zoek-titel").all_inner_texts()), ["Griekse salade", "Spaghetti carbonara"])
+        pg.fill(".zoek-input", "feta")
+        self.assertEqual(pg.locator(".zoek-titel").all_inner_texts(), ["Griekse salade"])
+        pg.click(".zoek-item")
+        pg.wait_for_selector("h1.recipe-title:has-text('Griekse salade')")
+        self.assertEqual(self.fouten, [])
+
+    @unittest.skipUnless(test_bestanden.OCR, "rapidocr of een lettertype ontbreekt")
+    def test_foto_van_een_kookboek(self):
+        pg = self.pagina(viewport={"width": 1280, "height": 900})
+        self.account(pg)
+        foto = os.path.join(self.map, "pagina.jpg")
+        with open(foto, "wb") as f:
+            f.write(test_bestanden.kookboekfoto())
+        pg.goto(self.url + "/")
+        pg.click(".composer-plus")
+        with pg.expect_file_chooser() as kiezer:
+            pg.click(".menu-item:has-text('Foto van een kookboek')")
+        kiezer.value.set_files(foto)
+        pg.wait_for_selector(".beoordeel-bar", timeout=120000)
+        self.assertEqual(pg.locator(".beoordeel-foto img").count(), 1)
+        items = pg.locator(".ing-groups .ed-row .ed-text").all_inner_texts()
+        self.assertEqual(items, test_bestanden.Fotos.VERWACHT_INGR)
+        self.assertEqual(pg.locator("h1.recipe-title").inner_text(), "Romige pompoensoep met geroosterde pitten")
+        pg.click(".beoordeel-bar .btn-light")  # Klopt
+        pg.wait_for_selector("article.recipe:not(.live-edit)")
+        pg.click("#top-actions .btn-light")  # Bewaren
+        pg.wait_for_selector("#top-actions .saved", timeout=10000)
         self.assertEqual(self.fouten, [])
 
 

@@ -125,7 +125,7 @@ const DENSITY = [
 const SOLID = /butter|boter|margarine|cream cheese|roomkaas|sour cream|zure room|cr[eè]me fra[iî]che|ice cream|kwark|yogh?urt|peanut|pindakaas|creamer/i;
 const LIQUID = /water|milk|melk|cream|room|broth|stock|bouillon|fond|\boil\b|olie|juice|sap|wine|wijn|vinegar|azijn|beer|bier|sauce|saus|syrup|siroop|buttermilk|karnemelk/i;
 
-function densityFor(name) {
+export function densityFor(name) {
   if (!name || (LIQUID.test(name) && !SOLID.test(name))) return null;
   for (const [re, d] of DENSITY) if (re.test(name)) return d;
   return null;

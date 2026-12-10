@@ -14,12 +14,72 @@
 
 import argparse
 import glob
+import json
 import os
 import secrets
 import sys
 import time
 
 from .db import DB
+
+
+def _bestand(a):
+    """Foto's of een document lezen zoals de app, of (--test) controleren dat het lezen van foto's werkt."""
+    from . import bestanden, ocr
+    if a.test:
+        if not ocr.beschikbaar():
+            print("Foto's lezen: niet beschikbaar (rapidocr, onnxruntime of opencv ontbreekt).")
+            return 1
+        from PIL import Image, ImageDraw, ImageFont
+        import io
+        img = Image.new("RGB", (1400, 700), "white")
+        d = ImageDraw.Draw(img)
+        try:
+            f = ImageFont.load_default(size=44)
+        except TypeError:  # Pillow ouder dan 10.1
+            print("Foto's lezen: Pillow is te oud voor de zelftest (maar het lezen zelf kan wel werken).")
+            return 0
+        regels = ["Pannenkoeken", "Ingredienten", "250 g bloem", "500 ml melk", "2 eieren", "Bereiding",
+                  "Meng de bloem met de melk en de eieren."]
+        for i, t in enumerate(regels):
+            d.text((60, 30 + i * 90), t, fill="black", font=f)
+        b = io.BytesIO()
+        img.save(b, "PNG")
+        t0 = time.time()
+        recept, _onzeker, _info = bestanden.lees([("test.png", b.getvalue())])
+        items = [x for g in recept["ingredient_groups"] for x in g["items"]]
+        goed = recept["title"] == "Pannenkoeken" and items == ["250 g bloem", "500 ml melk", "2 eieren"]
+        print(f"Foto's lezen: {'werkt' if goed else 'leest iets anders dan verwacht'} ({time.time() - t0:.1f} s)")
+        if not goed:
+            print(json.dumps(recept, ensure_ascii=False, indent=1))
+        return 0 if goed else 1
+    if not a.paden:
+        print("Geef een of meer bestanden op (of --test).")
+        return 2
+    bestandjes = [(os.path.basename(p), open(p, "rb").read()) for p in a.paden]
+    t0 = time.time()
+    try:
+        recept, onzeker, info = bestanden.lees(bestandjes, lambda stap, **kw: print(f"  {stap} {kw.get('pagina', '')}".rstrip()))
+    except (bestanden.BestandFout, ocr.OcrFout) as e:
+        print(f"Niet gelukt: {e.code}")
+        return 1
+    print(f"\n{recept['title']}  ({info.get('soort')}, {time.time() - t0:.1f} s)")
+    for k in ("servings", "prep_min", "cook_min", "total_min"):
+        if recept.get(k):
+            print(f"  {k}: {recept[k]}")
+    for g in recept["ingredient_groups"]:
+        if g["name"]:
+            print(f"\n  [{g['name']}]")
+        for x in g["items"]:
+            print(f"  - {x}")
+    for g in recept["instruction_groups"]:
+        if g["name"]:
+            print(f"\n  [{g['name']}]")
+        for i, x in enumerate(g["steps"], 1):
+            print(f"  {i}. {x}")
+    if onzeker:
+        print(f"\nTwijfel ({len(onzeker)}): " + "; ".join(", ".join(o["woorden"]) or o["waar"] for o in onzeker))
+    return 0
 
 
 def main(argv=None):
@@ -67,6 +127,10 @@ def main(argv=None):
     le.add_argument("url")
     le.add_argument("--archief", action="store_true", help="meteen de kopie uit het Internet Archive proberen")
 
+    bs = sub.add_parser("bestand", help="een recept uit foto's, PDF of Word lezen, zoals de app (of --test)")
+    bs.add_argument("paden", nargs="*", help="foto's of één document")
+    bs.add_argument("--test", action="store_true", help="controleer dat het lezen van foto's werkt")
+
     tm = sub.add_parser("taalmodel", help="het taalmodel van de beste vertaler kiezen of ophalen (llama.cpp)")
     tm.add_argument("--kies", action="store_true", help="welk model past op deze machine (of 'geen')")
     tm.add_argument("--geheugen", type=int, help="geheugen in MB (standaard: van deze machine)")
@@ -77,6 +141,8 @@ def main(argv=None):
 
     if a.cmd == "lees":
         return _lees(a)
+    if a.cmd == "bestand":
+        return _bestand(a)
     if a.cmd == "taalmodel":
         return _taalmodel(a)
     if a.cmd == "browserhulp":

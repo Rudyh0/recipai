@@ -1,0 +1,9 @@
+# Foto's van kookboeken lezen (OCR), op je eigen server. RecipAI gebruikt PP-OCR (PaddleOCR, Apache-2.0) via
+# RapidOCR op onnxruntime; de modellen zitten in het pakket rapidocr, er wordt niets van internet gehaald.
+# De installer zet dit in /opt/recipai/venv. Versies zonder vaste pin: pip kiest wat bij de Python van de server past
+# (Ubuntu 22.04: 3.10, 24.04: 3.12).
+rapidocr==3.10.1
+onnxruntime>=1.20
+opencv-python-headless>=4.8
+numpy>=1.24
+pillow>=10.1

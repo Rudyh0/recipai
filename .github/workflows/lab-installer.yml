@@ -5,8 +5,8 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [install.sh, server/requirements-vertaler.txt, server/requirements-browser.txt, server/recipai/taalmodel.json,
-            .github/workflows/lab-installer.yml]
+    paths: [install.sh, server/requirements-vertaler.txt, server/requirements-browser.txt, server/requirements-lezen.txt,
+            server/recipai/taalmodel.json, .github/workflows/lab-installer.yml]
 
 jobs:
   installer:
@@ -60,6 +60,38 @@ jobs:
           # Het echte Internet Archive: een bekend receptadres meteen uit het archief lezen
           sudo recipai lees --archief "https://www.allrecipes.com/recipe/10813/best-chocolate-chip-cookies/" | tee /tmp/archief.txt
           grep -q 'Gelukt via het Internet Archive' /tmp/archief.txt
+      - name: Foto's, PDF en Word lezen (via nginx, zoals de app)
+        run: |
+          set -euxo pipefail
+          POORT="$(sudo bash -c '. /etc/recipai/config && echo "$CFG_API_POORT"')"
+          curl -fsS "http://127.0.0.1:$POORT/api/status" | grep -q '"ocr": true'
+          sudo recipai bestand --test
+          sudo apt-get install -y -q fonts-dejavu-core >/dev/null || true
+          (cd server && /opt/recipai/venv/bin/python3 -c "
+          import io, sys; sys.path.insert(0, 'tests')
+          import test_bestanden
+          from PIL import Image
+          Image.open(io.BytesIO(test_bestanden.kookboekfoto())).save('/tmp/pagina.png')
+          open('/tmp/pasta.pdf', 'wb').write(test_bestanden.pdf([('Pasta met pesto', 60, 80, 26), ('Ingredienten', 60, 150, 14),
+              ('200 g spaghetti', 60, 170, 11), ('1 potje pesto', 60, 185, 11), ('Bereiding', 260, 150, 14),
+              ('Kook de spaghetti en meng met de pesto.', 260, 170, 11)]))
+          ")
+          ls -la /tmp/pagina.png
+          test "$(stat -c %s /tmp/pagina.png)" -gt 1100000   # groter dan de gewone limiet van nginx
+          sudo recipai bestand /tmp/pasta.pdf | tee /tmp/pdf.txt
+          grep -q 'Pasta met pesto' /tmp/pdf.txt
+          W="curl -fsSk --resolve recipai.test:443:127.0.0.1 -H X-RecipAI:1 -H Origin:https://recipai.test"
+          $W -F "bestand=@/tmp/pagina.png;type=image/png" https://recipai.test/api/bestand | tee /tmp/job.json
+          JOB="$(python3 -c 'import json; print(json.load(open("/tmp/job.json"))["job"])')"
+          for _ in $(seq 1 90); do
+            $W "https://recipai.test/api/bestand/$JOB" > /tmp/stand.json || true
+            grep -q '"klaar"\|"mislukt"' /tmp/stand.json && break
+            sleep 2
+          done
+          cat /tmp/stand.json
+          grep -q '"klaar"' /tmp/stand.json
+          grep -q '½ tl kaneel' /tmp/stand.json
+          grep -q 'Romige pompoensoep met geroosterde pitten' /tmp/stand.json
       - name: Browserhulp
         run: |
           set -euxo pipefail
@@ -101,7 +133,12 @@ jobs:
       - name: Bijwerken en opnieuw installeren
         run: |
           set -euxo pipefail
+          # Een server van vóór update 2: zonder de grotere uploads in nginx. Bijwerken zet ze erbij.
+          sudo sed -i '/location = \/api\/bestand {/,/^    }/d' /etc/nginx/sites-available/recipai
+          if grep -q 'location = /api/bestand' /etc/nginx/sites-available/recipai; then exit 1; fi
           sudo recipai-update --forceer
+          grep -q 'location = /api/bestand' /etc/nginx/sites-available/recipai
+          sudo nginx -t
           sudo bash install.sh --ja --branch "$GITHUB_REF_NAME"
           sleep 2
           POORT="$(sudo bash -c '. /etc/recipai/config && echo "$CFG_API_POORT"')"
