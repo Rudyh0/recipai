@@ -29,8 +29,10 @@ def chrf(hyps, refs):
     return CHRF().corpus_score([h or "" for h in hyps], [list(refs)]).score
 
 
-def piek_geheugen():
-    """Het hoogste geheugengebruik (MB) van llama-server tot nu toe (VmHWM), of None."""
+def geheugen_llama():
+    """Geheugen van llama-server in MB: VmHWM (het hoogste tot nu toe, inclusief het ingelezen modelbestand), en nu
+    RssAnon (eigen geheugen: KV-cache, rekenbuffers, eventueel herschikte gewichten) en RssFile (het modelbestand
+    zelf, dat het systeem zo nodig weer kan vrijgeven). Of {} als llama-server niet te vinden is."""
     for pid in os.listdir("/proc"):
         if not pid.isdigit():
             continue
@@ -38,12 +40,20 @@ def piek_geheugen():
             cmd = open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")[0]
             if os.path.basename(cmd) != b"llama-server":
                 continue
+            uit = {}
             for ln in open(f"/proc/{pid}/status"):
-                if ln.startswith("VmHWM:"):
-                    return int(ln.split()[1]) // 1024
+                k = ln.split(":")[0]
+                if k in ("VmHWM", "RssAnon", "RssFile"):
+                    uit[k] = int(ln.split()[1]) // 1024
+            return uit
         except OSError:
             continue
-    return None
+    return {}
+
+
+def piek_geheugen():
+    """Het hoogste geheugengebruik (MB) van llama-server tot nu toe (VmHWM), of None."""
+    return geheugen_llama().get("VmHWM")
 
 
 def regels(rec):
@@ -116,16 +126,19 @@ def main():
             for tekst in taalmodel.vertaal.antwoorden:
                 rapport.append("\n<details><summary>Ruw antwoord van het model</summary>\n\n~~~~\n" + tekst + "\n~~~~\n</details>\n")
     c_snel, c_eind = chrf(alle_snel, alle_ref), chrf(alle_eind, alle_ref)
-    geheugen = piek_geheugen()
+    mem = geheugen_llama()
+    geheugen = mem.get("VmHWM")
     grootte = round(os.path.getsize(a.model_pad) / 1e9, 2) if a.model_pad and os.path.exists(a.model_pad) else None
     rapport.append(f"\nTotaal {totaal_t:.0f} s; {n_goed} van {n_alles} regels van het taalmodel goedgekeurd"
                    f"{f'; {mislukt} recepten mislukt' if mislukt else ''}.\n")
     rapport.append(f"chrF tegen de referentie: snelle vertaling {c_snel:.1f}, met dit taalmodel {c_eind:.1f}.\n")
-    rapport.append(f"Geheugen van llama-server op zijn hoogst: {geheugen} MB; model {grootte} GB; stijl {taalmodel.stijl()}.\n")
+    rapport.append(f"Geheugen van llama-server op zijn hoogst: {geheugen} MB (nu eigen geheugen {mem.get('RssAnon')} MB, "
+                   f"modelbestand {mem.get('RssFile')} MB); model {grootte} GB; stijl {taalmodel.stijl()}.\n")
     if a.json:
         json.dump({"naam": a.naam, "stijl": taalmodel.stijl(), "tijd_s": round(totaal_t), "goed": n_goed, "alles": n_alles,
                    "mislukt": mislukt, "chrf_snel": round(c_snel, 2), "chrf_eind": round(c_eind, 2),
-                   "geheugen_mb": geheugen, "model_gb": grootte, "kernen": os.cpu_count()},
+                   "geheugen_mb": geheugen, "anon_mb": mem.get("RssAnon"), "bestand_mb": mem.get("RssFile"),
+                   "model_gb": grootte, "kernen": os.cpu_count()},
                   open(a.json, "w", encoding="utf-8"))
     open(a.uit, "w", encoding="utf-8").write("\n".join(rapport))
     print("\n".join(rapport))
