@@ -162,7 +162,7 @@ def haal(url, deadline=None, controle=None):
 
     def probeer(ts, variant):
         try:
-            eind, html = _haal(f"{_basis()}/web/{ts}id_/{variant}", timeout=rest(20))
+            eind, html = _haal(f"{_basis()}/web/{ts}id_/{variant}", timeout=rest(30))  # het archief is soms traag
         except FetchError as e:
             _fout(f"kopie {ts}", e)
             if e.code == "archief_druk":
