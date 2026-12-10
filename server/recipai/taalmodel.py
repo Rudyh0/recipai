@@ -260,6 +260,8 @@ def _vraag(items, bron, doel, context, timeout):
         tekst = data["content"] if pad == "/completion" else data["choices"][0]["message"]["content"]
     except (urllib.error.URLError, OSError, ValueError, KeyError, IndexError, TypeError) as e:
         raise TaalmodelFout(f"taalmodel: {e}") from e
+    if vertaal.antwoorden is not None:
+        vertaal.antwoorden.append(tekst)
     uit = []
     for (soort, t), (_, maten), v in zip(items, beschermd, lees_antwoord(tekst, len(items))):
         hersteld = herstel(v, maten) if v is not None else None
@@ -296,6 +298,7 @@ def vertaal(items, bron, doel="nl", timeout=900):
 
 
 vertaal.ruw = None  # zet op een lijst om per regel te zien wat het model gaf (voor het lab)
+vertaal.antwoorden = None  # zet op een lijst om de ruwe antwoorden van het model te bewaren (voor het lab)
 
 
 # ----------------------------------------------------------------------------- installeren (uit de eigen release)

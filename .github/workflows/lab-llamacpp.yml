@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       modellen:
-        description: 'JSON-lijst "repo|patroon", bijv. ["Qwen/Qwen3-8B-GGUF|Q4_K_M"]'
+        description: 'JSON-lijst "repo|patroon" of "repo|patroon|extra opties voor llama-server", bijv. ["Qwen/Qwen3-8B-GGUF|Q4_K_M"]'
         required: true
 permissions:
   contents: write
@@ -45,7 +45,7 @@ jobs:
           python3 - <<'PY'
           import os
           from huggingface_hub import hf_hub_download, list_repo_files
-          repo, patroon = os.environ["MODEL"].split("|")
+          repo, patroon = os.environ["MODEL"].split("|")[:2]
           bestanden = sorted(f for f in list_repo_files(repo) if f.endswith(".gguf") and patroon.lower() in f.lower()
                              and not any(x in f.lower() for x in ("mmproj", "mtp-", "/mtp")))
           print("gevonden:", bestanden)
@@ -70,10 +70,12 @@ jobs:
         run: |
           SERVER="$(find /tmp/lc -name llama-server -type f | head -1)"
           export LD_LIBRARY_PATH="$(dirname "$SERVER")"
-          "$SERVER" -m "$(cat /tmp/model/pad.txt)" -c 8192 -t "$(nproc)" --port 8090 --jinja > /tmp/server.log 2>&1 &
+          EXTRA="$(echo "$MODEL" | cut -s -d '|' -f 3-)"
+          # shellcheck disable=SC2086
+          "$SERVER" -m "$(cat /tmp/model/pad.txt)" -c 8192 -t "$(nproc)" --port 8090 --jinja $EXTRA > /tmp/server.log 2>&1 &
           for _ in $(seq 1 120); do curl -sf http://127.0.0.1:8090/health >/dev/null && break; sleep 2; done
           tail -5 /tmp/server.log
-          naam="$(echo "$MODEL" | tr '/|' '__')"
+          naam="$(echo "$MODEL" | tr -c 'A-Za-z0-9._\n-' '_' | tr -s '_')"
           echo "NAAM=$naam" >> "$GITHUB_ENV"
           python3 lab/llamacpp_proef.py --naam "$MODEL" --poort 8090 --uit "llamacpp-$naam.md" --json "llamacpp-$naam.json" \
             --model-pad "$(cat /tmp/model/pad.txt)"

@@ -73,6 +73,7 @@ def main():
             snel = None
             rapport.append(f"\n(snelle laag mislukt: {e})\n")
         taalmodel.vertaal.ruw = []
+        taalmodel.vertaal.antwoorden = []
         t0 = time.time()
         try:
             beste = translate.translate_recipe(rec, "nl", kwaliteit="beste")
@@ -110,6 +111,10 @@ def main():
                 rapport.append(f"  - model (afgekeurd): {x.get('model')}")
             rapport.append(f"  - {teken} **{eind}**")
             rapport.append(f"  - referentie: {ref[i]}")
+        if goed < len(taalmodel.vertaal.ruw):
+            # niet alles kwam door: het ruwe antwoord erbij, om te zien wat het model terugstuurde
+            for tekst in taalmodel.vertaal.antwoorden:
+                rapport.append("\n<details><summary>Ruw antwoord van het model</summary>\n\n~~~~\n" + tekst + "\n~~~~\n</details>\n")
     c_snel, c_eind = chrf(alle_snel, alle_ref), chrf(alle_eind, alle_ref)
     geheugen = piek_geheugen()
     grootte = round(os.path.getsize(a.model_pad) / 1e9, 2) if a.model_pad and os.path.exists(a.model_pad) else None
