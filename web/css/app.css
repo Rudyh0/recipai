@@ -1045,3 +1045,11 @@ body.aanwijs-open { overflow: hidden; }
   .dobbel-rolt svg { animation: none; }
   .composer-dobbel:hover { transform: none; }
 }
+
+/* ---------------------------------------------------------------- nieuwe versie */
+.nieuwe-versie {
+  position: fixed; left: 50%; top: calc(10px + env(safe-area-inset-top)); transform: translateX(-50%); z-index: 90;
+  display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 14px; border-radius: 12px;
+  background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow); font-size: 0.9rem;
+  max-width: calc(100vw - 24px);
+}

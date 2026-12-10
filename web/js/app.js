@@ -11,6 +11,7 @@ import { duurVeld, totaleTijd } from './duur.js';
 import { aanwijzen, samenvoegen, markeringen } from './aanwijzen.js';
 import { begroeting } from './begroeting.js';
 import { huishoudenSectie, uitnodigingKaarten, huishoudenPagina, doeMeePagina } from './huishouden.js';
+import { bewaakVersie } from './versie.js';
 import { SOORTEN as DOBBEL_SOORTEN, ICOON as DOBBEL_ICOON, dobbelsteenKnop, dobbelBalk, rolt, leeg as dobbelLeeg, onthoud, vraagPad } from './dobbelsteen.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -48,6 +49,22 @@ async function init() {
   if (state.user) await loadLibrary();
   renderSidebar();
   route();
+  bewaakVersie({ veilig: veiligOmTeVerversen, meld: meldNieuweVersie });
+}
+
+// Mag de app zichzelf nu verversen (nieuwe versie)? Niet als je iets onaf hebt: een bewerking, een open venster of
+// menu, iets getypt, een recept dat nog niet bewaard is, of een formulier.
+function veiligOmTeVerversen() {
+  if (liveEditor || document.querySelector('.overlay, .aanwijs, .menu')) return false;
+  if (composerInput?.value.trim()) return false;
+  if (state.view === 'loading') return false;
+  if (state.view === 'recipe' && state.current && !state.current.id) return false;
+  return !/^\/(create|diner|huishouden)/.test(location.pathname);
+}
+
+function meldNieuweVersie() {
+  const knop = h('button', { type: 'button', class: 'btn btn-light small', onclick: () => location.reload() }, t('versie.vernieuw'));
+  document.body.append(h('div', { class: 'nieuwe-versie', role: 'status' }, h('span', null, t('versie.nieuw')), knop));
 }
 
 function adoptUser(u) {

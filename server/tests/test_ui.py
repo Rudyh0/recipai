@@ -511,6 +511,31 @@ class App(unittest.TestCase):
         self.api(pg, "POST", "register", {"email": email, "password": "geheim123", "name": naam})
         return pg, email
 
+    def test_nieuwe_versie(self):
+        """Staat er een nieuwe versie op de server, dan ververst de app zich als je niets onaf hebt; anders een knop."""
+        versie = {"nu": "aaa"}
+        pg = self.pagina(viewport={"width": 1280, "height": 900})
+        pg.route("**/versie.json", lambda r: r.fulfill(status=200, content_type="application/json",
+                                                       body=json.dumps({"versie": versie["nu"]})))
+        pg.goto(self.url + "/")
+        pg.wait_for_selector(".composer input[type=text]")
+        pg.wait_for_timeout(400)  # de app onthoudt "aaa"
+        pg.evaluate("() => { window.__oud = true; }")
+        versie["nu"] = "bbb"
+        pg.evaluate("() => document.dispatchEvent(new Event('visibilitychange'))")
+        pg.wait_for_function("() => !window.__oud")  # niets onaf: vanzelf ververst
+        pg.wait_for_selector(".composer input[type=text]")
+        pg.wait_for_timeout(400)  # nu onthoudt hij "bbb"
+        pg.fill(".composer input[type=text]", "https://www.voorbeeld.nl/recept")  # iets getypt: niet zomaar verversen
+        versie["nu"] = "ccc"
+        pg.evaluate("() => { window.__oud = true; document.dispatchEvent(new Event('visibilitychange')); }")
+        pg.wait_for_selector(".nieuwe-versie")
+        self.assertTrue(pg.evaluate("() => window.__oud === true"))
+        self.assertIn("nieuwe versie", pg.inner_text(".nieuwe-versie"))
+        pg.click(".nieuwe-versie button")
+        pg.wait_for_function("() => !window.__oud")
+        self.assertEqual(self.fouten, [])
+
     def test_dobbelsteen(self):
         """Gooi een soort gerecht: een recept van een ander komt zonder naam en zonder notities; bewerken maakt een kopie."""
         gast = self.pagina(viewport={"width": 1280, "height": 900})

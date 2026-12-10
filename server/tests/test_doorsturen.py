@@ -151,6 +151,7 @@ class Doorsturen(unittest.TestCase):
 
     def setUp(self):
         archief._rust_tot = 0.0  # geen rustperiode van een vorige test
+        archief._keer, archief._geweigerd_sinds = 0, 0.0
         self.oude_tussentijd = archief.MIN_TUSSENTIJD
         archief.MIN_TUSSENTIJD = 0  # vlot testen; de tussentijd zelf heeft een eigen test
         self.wereld.archief_vragen.clear()
@@ -185,6 +186,24 @@ class Doorsturen(unittest.TestCase):
             self.assertEqual(archief._rust_na(fout), verwacht, waarde)
         fout.retry_after = time.strftime("%a, %d %b %Y %H:%M:%S GMT", time.gmtime(time.time() + 600))
         self.assertTrue(590 <= archief._rust_na(fout) <= 600)
+
+    def test_archief_blijft_weigeren(self):
+        # Weigert het archief na de rust opnieuw, dan rust RecipAI langer (kwartier, half uur, uur) en zegt sinds wanneer
+        site = self.wereld.basis + "/site/druk"
+        begin = time.time()
+        wachten = []
+        for _ in range(3):
+            s, _, raw = self.call("POST", "/api/import", {"url": site, "fresh": True})
+            d = json.loads(raw)
+            self.assertEqual(d["archief"], "druk")
+            wachten.append(round(d["archief_wacht"] / 60))
+            self.assertTrue(begin - 1 <= d["archief_sinds"] <= begin + 5, d["archief_sinds"])  # sinds de eerste keer
+            archief._rust_tot = 0.0  # de rust is voorbij
+        self.assertEqual(wachten, [15, 30, 60])
+        # Lukt het daarna weer, dan begint het opnieuw
+        s, _, raw = self.call("POST", "/api/import", {"url": self.wereld.basis + "/site/koekjes", "fresh": True})
+        self.assertEqual(s, 200, raw)
+        self.assertEqual((archief._keer, archief.geweigerd_sinds()), (0, 0.0))
 
     def test_een_aanvraag_is_genoeg(self):
         # Meestal stuurt het archief meteen door naar de nieuwste kopie: geen zoekdienst en geen lijst nodig

@@ -666,6 +666,7 @@ def make_handler(app):
                         geprobeerd["archief"] = "druk"
                         geprobeerd["archief_url"] = e.detail if str(e.detail).startswith("http") else ""
                         geprobeerd["archief_wacht"] = archief.wachttijd()
+                        geprobeerd["archief_sinds"] = int(archief.geweigerd_sinds())
             if recipe is None:
                 raise ApiError(422, fout or "no_recipe", {"ai": ai.enabled(), **geprobeerd})
             app.db.cache_put(url, recipe)

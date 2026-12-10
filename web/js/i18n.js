@@ -110,6 +110,10 @@ const STRINGS = {
     'error.archiveBusy': 'Het Internet Archive houdt de server van RecipAI op dit moment tegen (te veel aanvragen vanaf dit serveradres, niet alleen van jou).',
     'error.archiveBusyHint': 'Probeer het over {wanneer} opnieuw. Of open de kopie in het archief en stuur hem door vanuit je eigen browser (Delen → Naar RecipAI, of de bladwijzer).',
     'error.eenMinuut': 'een minuut',
+    'error.partArchiveBlocked': ', en het Internet Archive houdt de server van RecipAI al sinds {sinds} tegen (te veel aanvragen vanaf dit serveradres, niet alleen van jou)',
+    'error.archiveBlockedHint': 'Dat duurt soms uren. Open de kopie in het archief en stuur hem door vanuit je eigen browser (Delen → Naar RecipAI, of de bladwijzer); RecipAI probeert het over {wanneer} zelf weer.',
+    'versie.nieuw': 'Er is een nieuwe versie van RecipAI.',
+    'versie.vernieuw': 'Vernieuwen',
     'error.minuten': '{n} minuten',
     'error.openArchive': 'Open de kopie in het archief',
     'error.forwardHint': 'Stuur het recept door vanuit je eigen browser (dat werkt altijd), of plak de tekst.',
@@ -596,6 +600,10 @@ const STRINGS = {
     'error.archiveBusy': 'The Internet Archive is holding back the RecipAI server right now (too many requests from this server address, not just yours).',
     'error.archiveBusyHint': 'Try again in {wanneer}. Or open the copy in the archive and send it from your own browser (Share → To RecipAI, or the bookmarklet).',
     'error.eenMinuut': 'a minute',
+    'error.partArchiveBlocked': ', and the Internet Archive has been holding back the RecipAI server since {sinds} (too many requests from this server address, not just yours)',
+    'error.archiveBlockedHint': 'That can take hours. Open the copy in the archive and send it from your own browser (Share → To RecipAI, or the bookmarklet); RecipAI will try again by itself in {wanneer}.',
+    'versie.nieuw': 'A new version of RecipAI is available.',
+    'versie.vernieuw': 'Refresh',
     'error.minuten': '{n} minutes',
     'error.openArchive': 'Open the copy in the archive',
     'error.forwardHint': 'Send the recipe from your own browser (that always works), or paste the text.',
@@ -1019,12 +1027,17 @@ export function errorText(code, extra = {}) {
   if (extra.browser || extra.archief) {
     // Wat RecipAI allemaal geprobeerd heeft, en wat je dan zelf nog kunt doen.
     const browser = extra.browser ? t(code === 'no_recipe' ? 'error.partBrowserNoRecipe' : 'error.partBrowser') : '';
-    const archief = extra.archief === 'druk' ? t('error.partArchiveBusy')
+    // Weert het archief de server al een tijd (20 minuten of langer), dan zeggen we sinds wanneer: dat duurt soms uren
+    const sinds = Number(extra.archief_sinds) || 0;
+    const alLang = sinds && Date.now() / 1000 - sinds >= 20 * 60;
+    const sindsTekst = alLang ? new Date(sinds * 1000).toLocaleTimeString(getLang(), { hour: '2-digit', minute: '2-digit' }) : '';
+    const archief = extra.archief === 'druk' ? (alLang ? t('error.partArchiveBlocked', { sinds: sindsTekst }) : t('error.partArchiveBusy'))
       : extra.archief ? t(code === 'no_recipe' ? 'error.partArchiveNoRecipe' : 'error.partArchive') : '';
     // Zo lang als het archief zelf vroeg te wachten (de server houdt dat bij); anders een kwartier
     const minuten = Math.max(1, Math.ceil((Number(extra.archief_wacht) || 900) / 60));
     const wanneer = minuten === 1 ? t('error.eenMinuut') : t('error.minuten', { n: minuten });
-    const hint = extra.archief === 'druk' ? t('error.archiveBusyHint', { wanneer }) : t('error.forwardHint');
+    const hint = extra.archief !== 'druk' ? t('error.forwardHint')
+      : t(alLang ? 'error.archiveBlockedHint' : 'error.archiveBusyHint', { wanneer });
     if (code === 'blocked_by_site') return `${t('error.blockedFull', { browser, archief })} ${hint}`;
     if (code === 'no_recipe') return `${t('error.noRecipeFull', { browser, archief })} ${hint}`;
     const basis = errorText(code, {});

@@ -90,6 +90,14 @@ class Installer(unittest.TestCase):
         self.assertLess(stop, haal)
         self.assertIn('[ "$CFG_TAALMODEL_NAAM" != "$TAALMODEL_NAAM" ]', self.sh[stop - 300:stop])
 
+    def test_versie_voor_de_app(self):
+        """Na het neerzetten van de website staat er een versie.json (en rsync --delete haalt hem niet weg)."""
+        update = self.sh[self.sh.index("cat > \"$UPDATE_BIN\" <<'UPDATE_SCRIPT'"):self.sh.index("\nUPDATE_SCRIPT\n")]
+        rsync = update.index('rsync -a --delete --exclude versie.json --chmod=D755,F644 "$BRON/web/" "$WEB/"')
+        schrijf = update.index('mv -f "$WEB/versie.json.nieuw" "$WEB/versie.json"')
+        self.assertLess(rsync, schrijf)
+        self.assertIn('git -C "$BRON" rev-parse --short=12 HEAD', update[rsync:schrijf])
+
     def test_updatescript_is_geldig(self):
         script = updatescript(self.sh)
         self.assertTrue(script.startswith("#!/usr/bin/env bash\n"))

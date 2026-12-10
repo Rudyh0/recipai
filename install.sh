@@ -752,7 +752,11 @@ fi
 # Website: alleen wat de browser nodig heeft.
 [ -f "$BRON/web/index.html" ] || { echo "web/index.html ontbreekt in de repo; niets veranderd." >&2; exit 1; }
 mkdir -p "$WEB"
-rsync -a --delete --chmod=D755,F644 "$BRON/web/" "$WEB/"
+rsync -a --delete --exclude versie.json --chmod=D755,F644 "$BRON/web/" "$WEB/"
+# Welke versie dit is: een app die al (uren) open staat, ziet zo dat er een nieuwe is en ververst zichzelf.
+printf '{"versie": "%s"}\n' "$(git -C "$BRON" rev-parse --short=12 HEAD 2>/dev/null || date +%s)" > "$WEB/versie.json.nieuw"
+mv -f "$WEB/versie.json.nieuw" "$WEB/versie.json"
+chmod 644 "$WEB/versie.json"
 chown -R root:root "$WEB"
 
 # Server bijwerken en herstarten als de code veranderd is.

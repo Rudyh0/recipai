@@ -23,10 +23,15 @@ UA = f"RecipAI/{VERSION} (eigen receptenapp; https://github.com/Rudyh0/recipai)"
 # app de kopie zelf aan (die opent je eigen browser wel). En nooit een salvo: tussen twee aanvragen zit even tijd, en
 # meestal is één aanvraag genoeg (het archief stuurt zelf door naar de nieuwste kopie).
 RUST = 15 * 60
+MAX_RUST = 2 * 3600
 MIN_TUSSENTIJD = 1.5  # seconden tussen twee aanvragen bij het archief
 _rust_tot = 0.0
 _laatste = 0.0
 _slot = threading.Lock()
+# Weert het archief ons steeds weer (de eerste aanvraag na de rust krijgt opnieuw 429), dan duurt de rust steeds
+# langer (een kwartier, half uur, uur, twee uur) en zegt de app sinds wanneer: zo'n weigering duurt soms uren.
+_geweigerd_sinds = 0.0
+_keer = 0
 
 
 def druk():
@@ -39,9 +44,23 @@ def wachttijd():
     return max(0, int(_rust_tot - time.time() + 0.999))
 
 
-def _rust_na(e):
-    """Hoe lang rust na een 429: wat het archief zelf vraagt (Retry-After, in seconden of als datum), anders een
-    kwartier; altijd tussen een minuut en twee uur."""
+def geweigerd_sinds():
+    """Sinds wanneer (tijdstempel) het archief ons achter elkaar weert, of 0."""
+    return _geweigerd_sinds
+
+
+def _rust_voor(e, keer):
+    """Hoe lang rust na de zoveelste 429 op rij: wat het archief zelf vraagt (Retry-After, in seconden of als datum);
+    anders een kwartier, en bij elke volgende weigering het dubbele. Altijd tussen een minuut en twee uur."""
+    sec = _rust_na(e, standaard=None)
+    if sec is None:
+        sec = RUST * 2 ** max(0, keer - 1)
+    return min(max(sec, 60), MAX_RUST)
+
+
+def _rust_na(e, standaard=RUST):
+    """Wat het archief zelf vraagt (Retry-After, in seconden of als datum), anders standaard; tussen een minuut en
+    twee uur (standaard None blijft None)."""
     waarde = str(getattr(e, "retry_after", "") or "").strip()
     sec = None
     if waarde.isdigit():
@@ -51,12 +70,14 @@ def _rust_na(e):
             sec = int(parsedate_to_datetime(waarde).timestamp() - time.time())
         except (TypeError, ValueError, IndexError, OverflowError):
             sec = None
-    return min(max(RUST if sec is None else sec, 60), 2 * 3600)
+    if sec is None:
+        sec = standaard
+    return None if sec is None else min(max(sec, 60), MAX_RUST)
 
 
 def _haal(url, **kw):
     """Eén aanvraag bij het archief. Bij 503 één keer kort wachten en opnieuw; bij 429 meteen stoppen en rust houden."""
-    global _rust_tot, _laatste
+    global _rust_tot, _laatste, _geweigerd_sinds, _keer
     if druk():
         raise FetchError("archief_druk")
     for poging in range(2):
@@ -66,11 +87,15 @@ def _haal(url, **kw):
                 time.sleep(wacht)
             _laatste = time.time()
         try:
-            return fetch_html(url, user_agent=UA, **kw)
+            uit = fetch_html(url, user_agent=UA, **kw)
+            _geweigerd_sinds, _keer = 0.0, 0  # het archief laat ons weer toe
+            return uit
         except FetchError as e:
             status = str(getattr(e, "detail", ""))
             if e.code == "blocked_by_site" and status == "429":
-                _rust_tot = time.time() + _rust_na(e)
+                _keer += 1
+                _geweigerd_sinds = _geweigerd_sinds or time.time()
+                _rust_tot = time.time() + _rust_voor(e, _keer)
                 raise FetchError("archief_druk", "429") from e
             if poging == 0 and e.code == "blocked_by_site" and status == "503":
                 time.sleep(4)
