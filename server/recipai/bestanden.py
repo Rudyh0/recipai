@@ -500,6 +500,65 @@ def lees(bestanden, voortgang=None):
     return recept, onzeker, info
 
 
+MAX_KADERS = 24
+
+
+def controleer_gebieden(ruw, aantal_bestanden):
+    """De kaders die je op de foto's aanwees, gecontroleerd: [{"foto", "rol", "x", "y", "b", "h"}] (als deel van
+    de foto, 0-1). Gooit BestandFout("gebieden_ongeldig")."""
+    if not isinstance(ruw, list) or not 1 <= len(ruw) <= MAX_KADERS:
+        raise BestandFout("gebieden_ongeldig")
+    uit = []
+    for g in ruw:
+        if not isinstance(g, dict) or g.get("rol") not in structuur.ROLLEN:
+            raise BestandFout("gebieden_ongeldig")
+        foto = g.get("foto")
+        if not isinstance(foto, int) or isinstance(foto, bool) or not 0 <= foto < aantal_bestanden:
+            raise BestandFout("gebieden_ongeldig")
+        try:
+            x, y, b, h = (float(g[k]) for k in ("x", "y", "b", "h"))
+        except (KeyError, TypeError, ValueError) as e:
+            raise BestandFout("gebieden_ongeldig") from e
+        if not all(v == v and -0.01 <= v <= 1.01 for v in (x, y, b, h)):  # v == v: geen NaN
+            raise BestandFout("gebieden_ongeldig")
+        x, y = min(max(x, 0.0), 1.0), min(max(y, 0.0), 1.0)
+        b, h = min(b, 1.0 - x), min(h, 1.0 - y)
+        if b < 0.004 or h < 0.004:
+            raise BestandFout("gebieden_ongeldig")
+        uit.append({"foto": foto, "rol": g["rol"], "x": x, "y": y, "b": b, "h": h})
+    return uit
+
+
+def lees_gebieden(bestanden, gebieden, voortgang=None):
+    """Alleen de kaders lezen die je zelf op de foto's aanwees. Geeft (deel, onzeker, info): deel is een stuk van
+    een recept met alleen wat de kaders opleveren; info["delen"] zegt welke rollen dat zijn."""
+    if not ocr.beschikbaar():
+        raise BestandFout("ocr_niet")
+    for naam, data in bestanden:
+        s = soort(naam, data)
+        if s == "heic":
+            raise BestandFout("heic")
+        if s not in FOTO:
+            raise BestandFout("bestand_soort")
+    beelden, kaders = {}, []
+    for n, g in enumerate(gebieden, 1):
+        if voortgang:
+            voortgang("kader", pagina=n, van=len(gebieden))
+        i = g["foto"]
+        if i not in beelden:
+            foto = ocr.laad(bestanden[i][1])
+            beelden[i] = (*ocr.lees_voor_kaders(foto), foto.shape)
+        gelezen, T, vorm = beelden[i]
+        pagina = ocr.kader_uit(gelezen, T, vorm, (g["x"], g["y"], g["b"], g["h"]))
+        kaders.append((g["rol"], structuur.regels_uit_paginas([pagina])))
+    if voortgang:
+        voortgang("opbouwen")
+    deel, onzeker, delen = structuur.maak_delen(kaders)
+    if not delen:
+        raise BestandFout("geen_tekst")
+    return deel, onzeker, {"soort": "foto", "paginas": len(beelden), "delen": delen}
+
+
 class Bestandtaken:
     """Het lezen van bestanden op de achtergrond, één tegelijk (OCR gebruikt alle processorkernen)."""
 
@@ -511,7 +570,7 @@ class Bestandtaken:
         self.wachtrij = queue.Queue()
         threading.Thread(target=self._werk, daemon=True, name="bestandtaken").start()
 
-    def start(self, bestanden):
+    def start(self, bestanden, gebieden=None):
         tid = secrets.token_urlsafe(12)
         with self.lock:
             self._opruimen()
@@ -519,7 +578,7 @@ class Bestandtaken:
             if wachtend >= 8:
                 raise BestandFout("te_druk")
             self.taken[tid] = {"status": "wacht", "stap": "wacht", "pagina": 0, "van": 0, "t": time.time()}
-        self.wachtrij.put((tid, bestanden))
+        self.wachtrij.put((tid, bestanden, gebieden))
         return tid
 
     def stand(self, tid):
@@ -534,7 +593,7 @@ class Bestandtaken:
 
     def _werk(self):
         while True:
-            tid, bestanden = self.wachtrij.get()
+            tid, bestanden, gebieden = self.wachtrij.get()
 
             def voortgang(stap, pagina=0, van=0, _tid=tid):
                 with self.lock:
@@ -543,8 +602,12 @@ class Bestandtaken:
 
             voortgang("start")
             try:
-                recept, onzeker, info = lees(bestanden, voortgang)
-                uit = {"status": "klaar", "recipe": recept, "onzeker": onzeker, "info": info}
+                if gebieden:
+                    deel, onzeker, info = lees_gebieden(bestanden, gebieden, voortgang)
+                    uit = {"status": "klaar", "deel": deel, "onzeker": onzeker, "info": info}
+                else:
+                    recept, onzeker, info = lees(bestanden, voortgang)
+                    uit = {"status": "klaar", "recipe": recept, "onzeker": onzeker, "info": info}
             except (BestandFout, ocr.OcrFout) as e:
                 uit = {"status": "mislukt", "error": e.code}
             except Exception as e:  # noqa: BLE001

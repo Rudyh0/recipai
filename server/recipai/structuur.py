@@ -11,7 +11,7 @@ tekst waar de OCR twijfelde), kop (stijl was een kopje), lijst ("opsomming" of "
 import re
 import statistics
 
-from .extract import ING_RE, OTHER_RE, STEP_RE, clean, clean_line, finalize, is_usable
+from .extract import ING_RE, OTHER_RE, STEP_RE, clean, clean_line, finalize, getal_los, is_usable
 
 # --------------------------------------------------------------------------- herkennen van regels
 
@@ -39,7 +39,7 @@ _TIJD = re.compile(
     r"(?P<soort>bereidings?tijd|bereiden|voorbereiding(?:stijd)?|voorbereiden|kooktijd|oventijd|baktijd|wachttijd|totale? tijd|"
     r"totaal|tijd|prep(?:aration)?(?: time)?|cook(?:ing)?(?: time)?|bake(?:ing)?(?: time)?|total(?: time)?|ready in|"
     r"zubereitung(?:szeit)?|vorbereitung|kochzeit|backzeit|gesamtzeit|temps de pr[ée]paration|pr[ée]paration|cuisson|temps total)"
-    r"\s*[:\-–]?\s*(?:ca\.?\s*)?(?P<getal>\d{1,3})(?:\s*(?:-|–|à|tot)\s*\d{1,3})?\s*(?P<eenheid>min(?:uten|utes|uut|\.)?|minuten|uur|u\b|hours?|hrs?|h\b|std|stunden?|heures?)"
+    r"\s*[:\-–]?\s*(?:ca\.?\s*)?(?P<getal>\d{1,3})(?:\s*(?:-|–|à|tot)\s*\d{1,3})?\s*(?P<eenheid>min(?:uten|utes|uut|\.)?|minuten|m[il1][mn]u?t?\w{0,3}|uur|u\b|hours?|hrs?|h\b|std|stunden?|heures?)"
     r"(?:\s*(?:en|and|und|et)?\s*(?P<extra>\d{1,2})\s*min(?:uten|utes|\.)?)?",
     re.I)
 _NOTITIE = re.compile(r"^\s*(?:tips?|tip van|notes?|opmerking(?:en)?|let op|variatie|variant|variation|hinweis|astuce|conseil|"
@@ -56,6 +56,9 @@ def lijkt_ingredient(t):
     if not t or len(t) > 160:
         return False
     if _HOEVEEL.match(t) and not re.match(r"^\s*\d{1,2}\s*[.)]\s+[A-ZÀ-Ý][a-zà-ÿ]+\s+\w+\s+\w+", t):
+        # "Een frisse salade om zo te eten of als bijgerecht." begint met een telwoord, maar is een zin
+        if not re.match(r"^\s*[\d½¼¾⅓⅔]", t) and _woorden(t) >= 8 and re.search(r"[.!?]$", t):
+            return False
         return True
     if _EENHEID_IN.search(t) and _woorden(t) <= 12:
         return True
@@ -100,7 +103,9 @@ def tijden_uit(t):
         if m.group("extra"):
             n += int(m.group("extra"))
         s = m.group("soort").lower()
-        if re.match(r"voorbereid|prep|vorbereit|pr[ée]paration(?! time)", s) and "temps de" not in s:
+        if re.match(r"bereidings?tijd", s) and re.search(r"kooktijd|oventijd|baktijd", t, re.I):
+            uit.setdefault("prep_min", n)  # "Bereidingstijd: 15 min · Kooktijd: 5 min"
+        elif re.match(r"voorbereid|prep|vorbereit|pr[ée]paration(?! time)", s) and "temps de" not in s:
             uit.setdefault("prep_min", n)
         elif re.match(r"kook|oven|bak|cook|bake|koch|back|cuisson", s):
             uit["cook_min"] = uit.get("cook_min", 0) + n
@@ -382,7 +387,8 @@ def regels_uit_paginas(paginas):
         if not vakken:
             continue
         p["_tekst_h"] = _mediaan([v["h"] for v in vakken], 20)
-        vakken = [v for v in vakken if not _kop_of_voet(v, p)]
+        if not p.get("uitsnede"):  # een kader dat je zelf aanwees, heeft geen kop- of voetregel
+            vakken = [v for v in vakken if not _kop_of_voet(v, p)]
         for blok in _xy_snede(vakken):
             regels = _samenvoegen_op_regel(blok)
             if not regels:
@@ -402,6 +408,7 @@ def regels_uit_paginas(paginas):
                 uit.append({"tekst": clean_line(r["tekst"]), "h": r["h"], "rel_h": r["h"] / max(1.0, p["_tekst_h"]),
                             "gat": gat, "inspring": (r["x0"] - bx0) / hm, "breed": (r["x1"] - r["x0"]) / bb,
                             "eind_rechts": (bx1 - r["x1"]) / hm, "blok": blok_nr, "pagina": pi, "y": r["y0"] / max(1.0, p.get("hoogte") or 1),
+                            "x0r": r["x0"] / max(1.0, p.get("breedte") or 1), "x1r": r["x1"] / max(1.0, p.get("breedte") or 1),
                             "zwak_woorden": r.get("zwak_woorden", []), "score": r.get("score", 1.0)})
                 vorige = r
             blok_nr += 1
@@ -461,6 +468,9 @@ def _begint_nieuwe_stap(r, vorige, hm_gat):
         return True
     if r.get("gat", 0) > max(0.75, 1.6 * hm_gat):
         return True
+    # wat meer ruimte dan tussen de regels van een alinea, en de vorige regel eindigde een zin of was kort
+    if hm_gat + 0.2 < r.get("gat", 0) < 5 and (re.search(r"[.!?)]$", vorige["tekst"]) or vorige.get("eind_rechts", 0) > 2.0):
+        return True
     # vorige regel eindigde met een punt en liep niet door tot de rechterkant: einde van een alinea
     if re.search(r"[.!?)]$", vorige["tekst"]) and vorige.get("eind_rechts", 0) > 3.0 and r.get("eind_rechts") is not None:
         return True
@@ -469,9 +479,130 @@ def _begint_nieuwe_stap(r, vorige, hm_gat):
     return False
 
 
+def _gewoon_gat(lijst):
+    """De gewone ruimte tussen twee regels in deze lijst (in letterhoogtes)."""
+    gaten = [r["gat"] for r in lijst[1:] if r.get("gat") is not None and -2 < r["gat"] < 5]
+    return statistics.median(gaten) if gaten else 0.0
+
+
+# Wat zonder hoeveelheid in elke lijst staat, en dus nooit een kopje is
+_ZONDER_HOEVEELHEID = re.compile(
+    r"^(?:zout|peper|zout en peper|peper en zout|olie|olijfolie|boter|water|suiker|bloem|salz|pfeffer|salz und pfeffer|"
+    r"öl|olivenöl|wasser|zucker|mehl|salt|pepper|salt and pepper|oil|olive oil|sugar|flour|sel|poivre|sel et poivre|"
+    r"huile|huile d'olive|eau|sucre|farine)\b", re.I)
+
+
+def _lijkt_kopje(t, r, volgende, gewoon):
+    """Een kopje zonder dubbele punt in een ingrediëntenlijst ("Yoghurtmayonaise", "Voor de saus"): kort, met een
+    hoofdletter, geen hoeveelheid en geen opsommingsteken, er volgt een ingrediënt, en er staat duidelijk meer ruimte
+    boven dan tussen de ingrediënten (of het is de eerste regel van een kader dat je zelf aanwees)."""
+    if _OPSOMMING.match(r["tekst"]) or r.get("lijst") == "opsomming":
+        return False
+    if _HOEVEEL.match(t) or lijkt_ingredient(t) or not re.match(r"^[A-ZÀ-Ý]", t) or _ZONDER_HOEVEELHEID.match(t):
+        return False
+    if _woorden(t) > 4 or len(t) > 40 or re.search(r"[.,;!?]$", t):
+        return False
+    if volgende is None or not lijkt_ingredient(_OPSOMMING.sub("", volgende["tekst"]).strip()):
+        return False
+    gat = r.get("gat")
+    ruimer = gat is not None and gewoon + 0.2 <= gat < 5
+    return ruimer or bool(r.get("_eerste_van_kader"))
+
+
+def _ingredienten(lijst):
+    """Ingrediëntregels (in volgorde) -> (groepen, losse zinnen).
+
+    Een regel met "_los" begint los van de vorige (er stond iets anders tussen). Groepen: [{"name", "items",
+    "_zwak"}]. Losse zinnen: een zin ver onder de lijst (een onderschrift of inleiding) is geen ingrediënt."""
+    groepen = [{"name": "", "items": [], "_zwak": []}]
+    los_zinnen = []
+    gewoon = _gewoon_gat(lijst)
+    vorige = None
+    item_inspring = 0.0
+    for n, r in enumerate(lijst):
+        if r.get("_los"):
+            vorige = None
+        t = _OPSOMMING.sub("", r["tekst"]).strip()
+        zwak = r.get("zwak_woorden", [])
+        if r.get("gat", 0) >= 2.5 and not _HOEVEEL.match(t) and _ZIN.search(t) and _woorden(t) >= 5:
+            los_zinnen.append(r)
+            vorige = None
+            continue
+        volgende = lijst[n + 1] if n + 1 < len(lijst) and not lijst[n + 1].get("_los") else None
+        groepkop = (t.endswith(":") and len(t) < 60 and not _HOEVEEL.match(t)) or (
+            t.upper() == t and re.search(r"[^\W\d_]{3}", t) and len(t) < 40 and not _HOEVEEL.match(t)
+            and not lijkt_ingredient(t)) or _lijkt_kopje(t, r, volgende, gewoon)
+        if groepkop:
+            groepen.append({"name": t.rstrip(":：").strip().capitalize() if t.isupper() else t.rstrip(":：").strip(),
+                            "items": [], "_zwak": []})
+            vorige = None
+            continue
+        # Een ingrediënt dat op de volgende regel doorloopt: er staat nog een haakje open, de vorige regel eindigt
+        # midden in iets ("of", een komma), of deze regel springt in ten opzichte van het begin van het ingrediënt
+        # (hangende inspringing). Zonder plek (Word, tekst) is elke alinea een eigen ingrediënt.
+        vt = vorige["tekst"] if vorige else ""
+        haakje_open = vt.count("(") > vt.count(")")
+        open_eind = bool(re.search(r"[,(\-–/]$|\b(?:en|of|and|or|met|with|und|oder|et|ou)$", vt))
+        if vorige is None or r.get("lijst") == "opsomming" or r.get("gat", 0) >= 0.9:
+            doorloop = False
+        elif r.get("alinea") or vorige.get("eind_rechts") is None:
+            doorloop = (haakje_open or open_eind) and bool(re.match(r"^[a-zà-ÿ(]", t)) and not r.get("alinea")
+        else:
+            inspring = r.get("inspring", 0) - item_inspring >= 0.2
+            doorloop = haakje_open or (open_eind and not lijkt_ingredient(t)) or (inspring and not _HOEVEEL.match(t))
+        groep = groepen[-1]
+        if doorloop and groep["items"]:
+            groep["items"][-1] = _ontdubbel_streepje(groep["items"][-1], t)
+            groep["_zwak"][-1] += zwak
+        else:
+            groep["items"].append(t)
+            groep["_zwak"].append(list(zwak))
+            item_inspring = r.get("inspring", 0)
+        vorige = {**r, "tekst": t}
+    return [g for g in groepen if g["items"]], los_zinnen
+
+
+def _stappen(lijst):
+    """Stapregels (in volgorde) -> groepen [{"name", "steps", "_zwak"}]. Alinea's worden stappen (genummerd,
+    witregel, inspringing), met afgebroken woorden heel. Een regel met "_los" begint een nieuwe stap."""
+    groepen = [{"name": "", "steps": [], "_zwak": []}]
+    gaten = [r.get("gat", 0) for r in lijst if r.get("gat", 9) < 5]
+    hm_gat = _mediaan(gaten, 0.4) if gaten else 0.4
+    vorige = None
+    los_nummer = False
+    for r in lijst:
+        if r.get("_los"):
+            vorige = None
+        t = _OPSOMMING.sub("", r["tekst"].strip())
+        if t.endswith(":") and len(t) < 50 and not _STAPNUMMER.match(t):
+            groepen.append({"name": t.rstrip(":").strip(), "steps": [], "_zwak": []})
+            vorige = None
+            continue
+        groep = groepen[-1]
+        # Een los stapnummer op een eigen regel (grote cijfers in de kantlijn): de volgende regel begint een stap
+        if re.fullmatch(r"(?:stap|step|schritt|étape)?\s*\d{1,2}[.)]?", t, re.I):
+            los_nummer = True
+            continue
+        # "1 Verwarm de oven": een nummer zonder punt telt als stapnummer als het het volgende nummer is
+        verwacht = sum(len(g["steps"]) for g in groepen) + 1
+        m = _STAPNUMMER.match(t)
+        nummer = bool(_STAPNUMMER_STRIKT.match(t)) or (m and int(m.group(1)) == verwacht and re.match(r"\d{1,2}\s*[.):\-–]?\s+[*\"„“(]*[A-ZÀ-Ý\d]", t.lstrip()))
+        nieuw = los_nummer or nummer or _begint_nieuwe_stap(r, vorige, hm_gat) or not groep["steps"]
+        los_nummer = False
+        schoon = _STAPNUMMER.sub("", t, count=1) if (nummer or r.get("lijst") == "nummer") else t
+        if nieuw:
+            groep["steps"].append(schoon)
+            groep["_zwak"].append(list(r.get("zwak_woorden", [])))
+        else:
+            groep["steps"][-1] = _ontdubbel_streepje(groep["steps"][-1], schoon)
+            groep["_zwak"][-1] += r.get("zwak_woorden", [])
+        vorige = r
+    return [g for g in groepen if g["steps"]]
+
+
 def maak_recept(regels, *, standaard_titel=""):
     """Regels (in leesvolgorde) -> (recept, onzeker). onzeker: [{"waar": "titel"|"ingr"|"stap", "groep", "index", "woorden"}]"""
-    regels = [r for r in regels if r.get("tekst") and not re.fullmatch(r"[\W_]{1,3}", r["tekst"].strip())]
+    regels = [r for r in regels if r.get("tekst") and not re.fullmatch(r"[^A-Za-zÀ-ÿ0-9]{1,3}", r["tekst"].strip())]
     if not regels:
         return None, []
     r_meta = {"servings": None, "prep_min": None, "cook_min": None, "total_min": None}
@@ -545,6 +676,22 @@ def maak_recept(regels, *, standaard_titel=""):
             soort = "ingr" if ingr else "intro"
         for i in idx:
             sectie[i] = soort
+    # Een losse zin onderaan de bladzijde, niet onder de bereiding (een onderschrift bij het recept): omschrijving
+    stap_blokken = {}
+    for (blok, s_), idx in blokken.items():
+        if s_ is None and idx and sectie[idx[0]] == "stap":
+            stap_blokken[blok] = idx
+    if len(stap_blokken) > 1:
+        hoofd = max(stap_blokken.values(), key=len)
+        h0, h1 = min(regels[i].get("x0r", 0) for i in hoofd), max(regels[i].get("x1r", 1) for i in hoofd)
+        for idx in stap_blokken.values():
+            if idx is hoofd or len(idx) > 2 or not all("x0r" in regels[i] for i in idx):
+                continue
+            x0, x1 = min(regels[i]["x0r"] for i in idx), max(regels[i]["x1r"] for i in idx)
+            overlap = max(0.0, min(x1, h1) - max(x0, h0)) / max(1e-6, x1 - x0)
+            if overlap < 0.3 and all(regels[i].get("y", 0) >= 0.8 and re.search(r"[.!?]$", regels[i]["tekst"]) for i in idx):
+                for i in idx:
+                    sectie[i] = "onderschrift"
     # Zonder kopjes en zonder geometrie (platte tekst): regel voor regel
     for i, r in enumerate(regels):
         if sectie[i] in (None,) and i not in gebruikt:
@@ -556,86 +703,32 @@ def maak_recept(regels, *, standaard_titel=""):
             sectie[i] = "stap"
 
     # Ingrediënten: regels, doorlopende regels aan de vorige plakken, kopjes ("Voor de saus") als groep
-    ingr_groepen = [{"name": "", "items": [], "_zwak": []}]
-    vorige = None
-    item_inspring = 0.0
+    lijst, los = [], False
     for i, r in enumerate(regels):
         if sectie[i] != "ingr" or i in gebruikt:
             if sectie[i] in ("kop_stap", "stap"):
-                vorige = None
+                los = True
             continue
-        t = _OPSOMMING.sub("", r["tekst"]).strip()
-        zwak = r.get("zwak_woorden", [])
-        groepkop = (t.endswith(":") and len(t) < 60 and not _HOEVEEL.match(t)) or (
-            t.upper() == t and re.search(r"[^\W\d_]{3}", t) and len(t) < 40 and not _HOEVEEL.match(t) and not lijkt_ingredient(t))
-        if groepkop:
-            ingr_groepen.append({"name": t.rstrip(":：").strip().capitalize() if t.isupper() else t.rstrip(":：").strip(), "items": [], "_zwak": []})
-            vorige = None
-            continue
-        # Een ingrediënt dat op de volgende regel doorloopt: er staat nog een haakje open, de vorige regel eindigt
-        # midden in iets ("of", een komma), of deze regel springt in ten opzichte van het begin van het ingrediënt
-        # (hangende inspringing). Zonder plek (Word, tekst) is elke alinea een eigen ingrediënt.
-        vt = vorige["tekst"] if vorige else ""
-        haakje_open = vt.count("(") > vt.count(")")
-        open_eind = bool(re.search(r"[,(\-–/]$|\b(?:en|of|and|or|met|with|und|oder|et|ou)$", vt))
-        if vorige is None or r.get("lijst") == "opsomming" or r.get("gat", 0) >= 0.9:
-            doorloop = False
-        elif r.get("alinea") or vorige.get("eind_rechts") is None:
-            doorloop = (haakje_open or open_eind) and bool(re.match(r"^[a-zà-ÿ(]", t)) and not r.get("alinea")
-        else:
-            inspring = r.get("inspring", 0) - item_inspring >= 0.2
-            doorloop = haakje_open or (open_eind and not lijkt_ingredient(t)) or (inspring and not _HOEVEEL.match(t))
-        groep = ingr_groepen[-1]
-        if doorloop and groep["items"]:
-            groep["items"][-1] = _ontdubbel_streepje(groep["items"][-1], t)
-            groep["_zwak"][-1] += zwak
-        else:
-            groep["items"].append(t)
-            groep["_zwak"].append(list(zwak))
-            item_inspring = r.get("inspring", 0)
-        vorige = {**r, "tekst": t}
+        lijst.append({**r, "_los": los})
+        los = False
+    ingr_groepen, los_zinnen = _ingredienten(lijst)
 
     # Stappen: alinea's (genummerd, witregel, inspringing), met afgebroken woorden heel
-    stap_groepen = [{"name": "", "steps": [], "_zwak": []}]
-    gaten = [regels[i].get("gat", 0) for i in range(len(regels)) if sectie[i] == "stap" and regels[i].get("gat", 9) < 5]
-    hm_gat = _mediaan(gaten, 0.4) if gaten else 0.4
-    vorige = None
-    los_nummer = False
+    lijst, los = [], False
     for i, r in enumerate(regels):
         if sectie[i] != "stap" or i in gebruikt:
-            vorige = None if sectie[i] not in (None, "stap") else vorige
+            if sectie[i] not in (None, "stap"):
+                los = True
             continue
-        t = _OPSOMMING.sub("", r["tekst"].strip())
-        if t.endswith(":") and len(t) < 50 and not _STAPNUMMER.match(t):
-            stap_groepen.append({"name": t.rstrip(":").strip(), "steps": [], "_zwak": []})
-            vorige = None
-            continue
-        groep = stap_groepen[-1]
-        # Een los stapnummer op een eigen regel (grote cijfers in de kantlijn): de volgende regel begint een stap
-        if re.fullmatch(r"(?:stap|step|schritt|étape)?\s*\d{1,2}[.)]?", t, re.I):
-            los_nummer = True
-            continue
-        # "1 Verwarm de oven": een nummer zonder punt telt als stapnummer als het het volgende nummer is
-        verwacht = sum(len(g["steps"]) for g in stap_groepen) + 1
-        m = _STAPNUMMER.match(t)
-        nummer = bool(_STAPNUMMER_STRIKT.match(t)) or (m and int(m.group(1)) == verwacht and re.match(r"\d{1,2}\s*[.):\-–]?\s+[*\"„“(]*[A-ZÀ-Ý\d]", t.lstrip()))
-        nieuw = los_nummer or nummer or _begint_nieuwe_stap(r, vorige, hm_gat) or not groep["steps"]
-        los_nummer = False
-        schoon = _STAPNUMMER.sub("", t, count=1) if (nummer or r.get("lijst") == "nummer") else t
-        if nieuw:
-            groep["steps"].append(schoon)
-            groep["_zwak"].append(list(r.get("zwak_woorden", [])))
-        else:
-            groep["steps"][-1] = _ontdubbel_streepje(groep["steps"][-1], schoon)
-            groep["_zwak"][-1] += r.get("zwak_woorden", [])
-        vorige = r
+        lijst.append({**r, "_los": los})
+        los = False
+    stap_groepen = _stappen(lijst)
 
     # Inleiding (beschrijving) en notities
-    intro = " ".join(regels[i]["tekst"] for i in range(len(regels)) if sectie[i] == "intro" and i not in gebruikt)
+    intro = " ".join([regels[i]["tekst"] for i in range(len(regels)) if sectie[i] in ("intro", "onderschrift") and i not in gebruikt]
+                     + [r["tekst"] for r in los_zinnen])
     notities = "\n".join(regels[i]["tekst"] for i in range(len(regels)) if sectie[i] == "notitie" and i not in gebruikt)
 
-    ingr_groepen = [g for g in ingr_groepen if g["items"]]
-    stap_groepen = [g for g in stap_groepen if g["steps"]]
     if not titel:
         titel = standaard_titel or (ingr_groepen[0]["items"][0] if not stap_groepen and ingr_groepen else "")
     recept = {
@@ -661,3 +754,131 @@ def maak_recept(regels, *, standaard_titel=""):
             if w:
                 onzeker.append({"waar": "stap", "groep": gi, "index": si, "woorden": w[:6]})
     return (recept if is_usable(recept) else None), onzeker
+
+
+# --------------------------------------------------------------------------- zelf aangewezen kaders
+
+ROLLEN = ("titel", "ingredienten", "bereiding", "porties", "bereidingstijd", "kooktijd", "omschrijving", "tip")
+
+_DUUR = re.compile(
+    r"(?:(?P<klok>\d{1,2}):(?P<klokmin>\d{2}))|"
+    r"(?P<getal>\d{1,3}(?:[.,]\d)?\s?[½¼¾]?|[½¼¾])\s*(?P<eenheid>uur|uren|u\b|hours?|hrs?|h\b|std|stunden?|heures?|"
+    r"min(?:uten|utes|uut|\.)?|m[il1][mn]u?t?\w{0,3})(?:\s*(?:en|and|und|et)?\s*(?P<extra>\d{1,2})\s*m\w*)?",
+    re.I)
+
+
+def duur_uit(t):
+    """De eerste tijdsduur in een tekst, in minuten: "15 minuten", "1½ uur", "1,5 uur", "1 uur 30 min", "1:30"."""
+    m = _DUUR.search(t or "")
+    if not m:
+        return None
+    if m.group("klok"):
+        return int(m.group("klok")) * 60 + int(m.group("klokmin"))
+    g = m.group("getal").replace(",", ".").replace(" ", "")
+    breuk = {"½": 0.5, "¼": 0.25, "¾": 0.75}
+    n = (float(g[:-1] or 0) + breuk[g[-1]]) if g[-1] in breuk else float(g)
+    if re.match(r"(?:u|h|std|stu|heu)", m.group("eenheid"), re.I):
+        n *= 60
+    n = round(n) + int(m.group("extra") or 0)
+    return n if 0 < n <= 60 * 24 * 14 else None
+
+
+def _achter_elkaar(kaders, rol):
+    """De regels van alle kaders met deze rol, in de volgorde waarin je ze tekende. Het eerste van elk volgend
+    kader begint los (een nieuw ingrediënt of een nieuwe stap), behalve een zin die in het volgende kader verder
+    loopt (bereiding over twee kolommen)."""
+    uit = []
+    for regels in kaders.get(rol, []):
+        for j, r in enumerate(regels):
+            los = j == 0 and bool(uit)
+            if los and rol == "bereiding" and not re.search(r"[.!?:]$", uit[-1]["tekst"]) and re.match(r"^[a-zà-ÿ]", r["tekst"]):
+                los = False
+                r = {**r, "gat": 0.0}
+            uit.append({**r, "_los": los, "_eerste_van_kader": j == 0})
+    return uit
+
+
+def maak_delen(kaders):
+    """Kaders die je zelf op een foto aanwees -> (deel, onzeker, delen).
+
+    kaders: [(rol, regels)] in de volgorde waarin ze getekend zijn; regels zoals regels_uit_paginas ze geeft.
+    deel bevat alleen wat de aangewezen kaders opleveren (titel, ingrediënten, stappen, porties, tijden,
+    omschrijving, tip); delen zegt welke rollen iets opleverden. De rest van het recept blijft zoals het was."""
+    per = {}
+    for rol, regels in kaders:
+        if rol in ROLLEN:
+            per.setdefault(rol, []).append([r for r in regels if r.get("tekst") and not re.fullmatch(r"[^A-Za-zÀ-ÿ0-9]{1,3}", r["tekst"].strip())])
+    deel, onzeker, delen = {}, [], []
+
+    def tekst_van(rol, scheiding=" "):
+        stukken = [" ".join(r["tekst"] for r in regels) for regels in per.get(rol, []) if regels]
+        return re.sub(r"(?<=[a-zà-ÿ])-\s+(?=[a-zà-ÿ])", "", scheiding.join(stukken)).strip()
+
+    if per.get("titel"):
+        titel = tekst_van("titel")
+        if titel:
+            deel["title"] = clean_line(titel)[:200]
+            delen.append("titel")
+            zwak = [w for regels in per["titel"] for r in regels for w in r.get("zwak_woorden", [])]
+            if zwak:
+                onzeker.append({"waar": "titel", "groep": 0, "index": 0, "woorden": zwak[:6]})
+    if per.get("ingredienten"):
+        groepen, los_zinnen = _ingredienten(_achter_elkaar(per, "ingredienten"))
+        if groepen:
+            deel["ingredient_groups"] = [{"name": g["name"], "items": [getal_los(clean_line(x)) for x in g["items"]]} for g in groepen]
+            delen.append("ingredienten")
+            for gi, g in enumerate(groepen):
+                for ii, w in enumerate(g["_zwak"]):
+                    if w:
+                        onzeker.append({"waar": "ingr", "groep": gi, "index": ii, "woorden": w[:6]})
+        if los_zinnen and not per.get("omschrijving"):
+            deel["description"] = clean(" ".join(r["tekst"] for r in los_zinnen))[:1200]
+            delen.append("omschrijving")
+    if per.get("bereiding"):
+        groepen = _stappen(_achter_elkaar(per, "bereiding"))
+        if groepen:
+            deel["instruction_groups"] = [{"name": g["name"], "steps": [clean(x) for x in g["steps"]]} for g in groepen]
+            delen.append("bereiding")
+            for gi, g in enumerate(groepen):
+                for si, w in enumerate(g["_zwak"]):
+                    if w:
+                        onzeker.append({"waar": "stap", "groep": gi, "index": si, "woorden": w[:6]})
+    # Porties en tijden: woorden in het kader ("Kooktijd: 5 min") geven de doorslag; staat er alleen een getal of
+    # een tijd, dan is het wat het kader zegt dat het is.
+    for rol in ("porties", "bereidingstijd", "kooktijd"):
+        if not per.get(rol):
+            continue
+        tekst = tekst_van(rol)
+        n = porties_uit(tekst)
+        tijden = tijden_uit(tekst)
+        if n:
+            deel["servings"] = n
+        for k, v in tijden.items():
+            if k != "total_min" or rol == "porties":
+                deel.setdefault(k, v)
+        if rol == "porties" and not n:
+            m = re.search(r"\b(\d{1,3})\b", _DUUR.sub(" ", _TIJD.sub(" ", tekst)))  # geen getal van een tijd
+            if m and 1 <= int(m.group(1)) <= 200:
+                deel["servings"] = int(m.group(1))
+        elif rol == "bereidingstijd":
+            v = tijden.get("prep_min") or tijden.get("total_min") or duur_uit(tekst)
+            if v:
+                deel["prep_min"] = v
+        elif rol == "kooktijd":
+            v = tijden.get("cook_min") or tijden.get("total_min") or duur_uit(tekst)
+            if v:
+                deel["cook_min"] = v
+    for rol, veld in (("porties", "servings"), ("bereidingstijd", "prep_min"), ("kooktijd", "cook_min")):
+        if per.get(rol) and deel.get(veld):
+            delen.append(rol)
+    if per.get("omschrijving"):
+        tekst = tekst_van("omschrijving")
+        if tekst:
+            deel["description"] = clean(tekst)[:1200]
+            delen.append("omschrijving")
+    if per.get("tip"):
+        tekst = tekst_van("tip", "\n")
+        if tekst:
+            deel["notes"] = clean(tekst)[:4000]
+            delen.append("tip")
+    return deel, onzeker, delen

@@ -760,7 +760,7 @@ def make_handler(app):
                     if data:
                         files.append((bestandsnaam[:200], data))
                 elif naam:
-                    velden[naam] = data.decode("utf-8", "replace")[:2000]
+                    velden[naam] = data.decode("utf-8", "replace")[:20000]
             return {"velden": velden, "bestanden": files}
 
         def bestand(self):
@@ -771,7 +771,15 @@ def make_handler(app):
             if len(f["bestanden"]) > bestanden.MAX_BESTANDEN:
                 raise ApiError(400, "te_veel_bestanden")
             try:
-                tid = app.bestandtaken.start(f["bestanden"])
+                # Kaders die je zelf op de foto's aanwees: alleen die stukken lezen
+                gebieden = None
+                if f["velden"].get("gebieden"):
+                    try:
+                        ruw = json.loads(f["velden"]["gebieden"])
+                    except ValueError as e:
+                        raise bestanden.BestandFout("gebieden_ongeldig") from e
+                    gebieden = bestanden.controleer_gebieden(ruw, len(f["bestanden"]))
+                tid = app.bestandtaken.start(f["bestanden"], gebieden)
             except bestanden.BestandFout as e:
                 raise ApiError(429 if e.code == "te_druk" else 400, e.code) from e
             return self.send(200, {"job": tid, "ocr": ocr.beschikbaar()})
@@ -780,6 +788,18 @@ def make_handler(app):
             t = app.bestandtaken.stand(tid) if re.fullmatch(r"[A-Za-z0-9_-]{8,40}", tid or "") else None
             if not t:
                 raise ApiError(404, "not_found")
+            if t["status"] == "klaar" and "deel" in t:
+                # Alleen de aangewezen stukken: die komen in het recept dat je aan het nakijken bent
+                delen = (t.get("info") or {}).get("delen") or []
+                schoon = sanitize_recipe({**t["deel"], "title": t["deel"].get("title") or "-"})
+                velden = {"titel": ["title"], "ingredienten": ["ingredient_groups"], "bereiding": ["instruction_groups"],
+                          "porties": ["servings"], "bereidingstijd": ["prep_min"], "kooktijd": ["cook_min"],
+                          "omschrijving": ["description"], "tip": ["notes"]}
+                deel = {k: schoon[k] for rol in delen for k in velden.get(rol, []) if k in schoon}
+                for k in ("prep_min", "cook_min", "total_min", "servings"):  # ook als ze in een ander kader stonden
+                    if t["deel"].get(k) and schoon.get(k):
+                        deel[k] = schoon[k]
+                return self.send(200, {"status": "klaar", "deel": deel, "delen": delen, "onzeker": t.get("onzeker") or []})
             if t["status"] == "klaar":
                 try:
                     recipe = {**sanitize_recipe(t["recipe"]), "method": "bestand"}

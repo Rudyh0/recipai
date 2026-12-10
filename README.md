@@ -105,6 +105,7 @@ Alles gebeurt op je eigen server; er gaat geen foto of bestand naar een dienst v
 - **Breuken**: elk breukteken wordt apart uitgesneden; teller, breukstreep en noemer worden los gevonden en de cijfers los gelezen. Daarnaast vaste verbeteringen voor bekende vergissingen ("½ 1 melk" is ½ l melk, "11/2" is 1 1/2, "250 9" is 250 g, "EI" is El).
 - **Opbouw**: de titel is de grootste tekst bovenaan (ook over twee regels), kolommen worden apart gelezen, een ingrediënt dat over twee regels loopt wordt weer één regel, en stappen worden gesplitst op nummers en witregels.
 - **Nakijken**: na het lezen zie je het recept in de editor naast de foto. Elke regel waar de OCR twijfelde, staat geel gemarkeerd tot je hem aanraakt. Hoeveelheden staan precies zoals in het boek (nog niet omgerekend), zodat je ze makkelijk vergelijkt.
+- **Delen aanwijzen**: ging de opbouw mis (een onderschrift bij de ingrediënten, een kopje als ingrediënt), dan trek je bij het nakijken zelf kaders op de foto: titel, ingrediënten, bereiding, en eventueel porties, bereidingstijd, kooktijd, omschrijving of tip. RecipAI haalt dan precies die stukken uit de gelezen bladzijde en zet ze op hun plek; wat je niet aanwijst, blijft zoals het was. Een kader mag ruw zijn: een regel die het kader raakt, telt helemaal mee (tot de kolomgoot).
 - **PDF**: tekst met de plek op de pagina (Poppler), zodat kolommen en kopjes net zo herkend worden; gescande pagina's gaan door de OCR. **Word** (`.docx`, en `.doc` via antiword), **OpenDocument**, **RTF** en tekst: kopjes, opsommingen en genummerde lijsten tellen mee.
 
 Getest op 120 nagemaakte kookboekfoto's (40 recepten in het Nederlands, Engels, Duits en Frans, in drie opmaken, met breuktekens, kopregels en paginanummers): als scan, als gewone foto en als slechte foto (scheef, schaduw, gebogen bladzijde, onscherp). Hoeveelheden fout: 0 bij scans, 0 bij gewone foto's en 2 bij slechte foto's (allebei gemarkeerd). Ingrediëntregels letterlijk goed: 98%, 95% en 91%; de rest scheelt vooral een spatie of leesteken. Op een gewone processor duurt een bladzijde 5 tot 10 seconden.
@@ -119,6 +120,8 @@ web/                 de website (geen build-stap: gewone HTML, CSS en JavaScript
   js/units.js        maten lezen, omrekenen en netjes tonen
   js/i18n.js         Nederlands en Engels
   js/diner.js        de dinermodus: gangen, personen, bewaren
+  js/aanwijzen.js    zelf op de foto aanwijzen waar titel, ingrediënten en bereiding staan
+  js/duur.js         tijden invullen in uren en minuten
   js/boodschappen.js de slimme boodschappenlijst (zelfde ingrediënten samen, hoeveelheden optellen, afdelingen)
   js/zoeken.js       zoeken in je receptenboek (tijd, gang, soort, keuken, dieet)
 server/recipai/      de server (alleen de standaardbibliotheek van Python)
@@ -177,7 +180,7 @@ python3 -m recipai serveer --db /tmp/recipai.db --poort 8800 --web ../web
 Tests:
 
 ```bash
-node --test tests/units.test.mjs tests/boodschappen.test.mjs tests/duur.test.mjs   # maten, boodschappenlijst en tijden
+node --test tests/units.test.mjs tests/boodschappen.test.mjs tests/duur.test.mjs tests/aanwijzen.test.mjs tests/begroeting.test.mjs   # maten, boodschappenlijst en tijden
 cd server && python3 -m unittest tests/test_extract.py tests/test_vertaler.py tests/test_taalmodel.py tests/test_browserhulp.py tests/test_doorsturen.py tests/test_diners.py tests/test_bestanden.py tests/test_installer.py
 # foto's lezen (OCR):
 python3 -m pip install -r requirements-lezen.txt && RECIPAI_OCR_VERPLICHT=1 python3 -m unittest tests/test_bestanden.py

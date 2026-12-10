@@ -421,5 +421,86 @@ class App(unittest.TestCase):
         self.assertEqual(self.fouten, [])
 
 
+    def kader(self, pg, x0, y0, x1, y1, W=1700, H=2300):
+        """Een kader trekken op de foto (in pixels van de testfoto)."""
+        vak = pg.locator(".aanwijs-laag").bounding_box()
+        punt = lambda x, y: (vak["x"] + vak["width"] * x / W, vak["y"] + vak["height"] * y / H)  # noqa: E731
+        pg.mouse.move(*punt(x0, y0))
+        pg.mouse.down()
+        pg.mouse.move(*punt((x0 + x1) / 2, (y0 + y1) / 2), steps=4)
+        pg.mouse.move(*punt(x1, y1), steps=4)
+        pg.mouse.up()
+
+    def test_delen_aanwijzen(self):
+        pg = self.pagina(viewport={"width": 1280, "height": 900})
+        self.account(pg)
+        foto = os.path.join(self.map, "aanwijzen.jpg")
+        with open(foto, "wb") as f:
+            f.write(test_bestanden.kookboekfoto())
+        pg.goto(self.url + "/")
+        pg.click(".composer-plus")
+        with pg.expect_file_chooser() as kiezer:
+            pg.click(".menu-item:has-text('Foto van een kookboek')")
+        kiezer.value.set_files(foto)
+        pg.wait_for_selector(".beoordeel-bar", timeout=120000)
+        # Zelf al iets veranderd dat niet opnieuw gelezen wordt: dat blijft
+        pg.click(".live-edit .recipe-desc")
+        pg.keyboard.type("Mijn favoriet")
+        pg.click(".beoordeel-bar .beoordeel-aanwijs")
+        pg.wait_for_selector(".aanwijs-img")
+        pg.wait_for_function("() => document.querySelector('.aanwijs-img').naturalWidth > 0")
+        self.assertTrue(pg.locator(".aanwijs-lees").is_disabled())
+        # Geleid: titel, dan ingrediënten, dan bereiding
+        self.assertEqual(pg.locator(".aanwijs-rol[aria-checked=true]").get_attribute("data-rol"), "titel")
+        self.kader(pg, 100, 160, 1500, 360)
+        self.assertEqual(pg.locator(".aanwijs-rol[aria-checked=true]").get_attribute("data-rol"), "ingredienten")
+        self.kader(pg, 95, 600, 300, 1180)  # ruw: door de langere regels heen
+        self.kader(pg, 820, 600, 1660, 2150)
+        # Een tik is geen kader; een verkeerd kader weghalen
+        vak = pg.locator(".aanwijs-laag").bounding_box()
+        pg.mouse.click(vak["x"] + 20, vak["y"] + vak["height"] - 20)
+        pg.click(".aanwijs-rol[data-rol=tip]")
+        self.kader(pg, 100, 2000, 600, 2200)
+        self.assertEqual(pg.locator(".aanwijs-kader").count(), 4)
+        pg.locator(".aanwijs-kader.rol-tip .aanwijs-weg").click()
+        # De porties: eerst als omschrijving getekend, dan verbeterd door de rol te kiezen
+        pg.click(".aanwijs-rol[data-rol=omschrijving]")
+        self.kader(pg, 100, 390, 1500, 450)
+        pg.locator(".aanwijs-kader.rol-omschrijving").click()
+        pg.click(".aanwijs-rol[data-rol=porties]")
+        self.assertEqual(pg.locator(".aanwijs-kader").evaluate_all("els => els.map((e) => [...e.classList].find((c) => c.startsWith('rol-')))"),
+                         ["rol-titel", "rol-ingredienten", "rol-bereiding", "rol-porties"])
+        pg.click(".aanwijs-lees")
+        pg.wait_for_selector(".aanwijs", state="detached")
+        pg.wait_for_function("() => document.querySelector('.beoordeel-bar .ed-status')?.textContent.startsWith('Opnieuw gelezen')", timeout=120000)
+        self.assertEqual(pg.locator("h1.recipe-title").inner_text(), "Romige pompoensoep met geroosterde pitten")
+        self.assertEqual(pg.locator(".ing-groups .ed-row .ed-text").all_inner_texts(), test_bestanden.Fotos.VERWACHT_INGR)
+        self.assertEqual(pg.locator(".step-groups .ed-row").count(), 4)
+        self.assertEqual(pg.locator(".live-edit .ed-num").first.input_value(), "4")
+        self.assertEqual(pg.locator(".live-edit .recipe-desc").inner_text(), "Mijn favoriet")
+        # Nog een keer: de kaders staan er nog
+        pg.click(".beoordeel-bar .beoordeel-aanwijs")
+        pg.wait_for_selector(".aanwijs-kader")
+        self.assertEqual(pg.locator(".aanwijs-kader").count(), 4)
+        pg.keyboard.press("Escape")
+        pg.wait_for_selector(".aanwijs", state="detached")
+        pg.click(".beoordeel-bar .beoordeel-klopt")
+        pg.wait_for_selector("article.recipe:not(.live-edit)")
+        self.assertEqual(self.fouten, [])
+
+    def test_diner_gang_uit_een_foto(self):
+        pg = self.pagina(viewport={"width": 1280, "height": 900})
+        self.account(pg)
+        foto = os.path.join(self.map, "gang.jpg")
+        with open(foto, "wb") as f:
+            f.write(test_bestanden.kookboekfoto())
+        pg.goto(self.url + "/diner")
+        pg.wait_for_selector(".gang")
+        pg.locator(".gang:nth-child(2) input[type=file]").set_input_files(foto)
+        pg.wait_for_selector(".gang:nth-child(2).vol", timeout=120000)
+        self.assertIn("Romige pompoensoep met geroosterde pitten", pg.locator(".gang:nth-child(2)").inner_text())
+        self.assertEqual(self.fouten, [])
+
+
 if __name__ == "__main__":
     unittest.main()

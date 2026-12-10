@@ -8,6 +8,8 @@ import { LiveEditor } from './editor.js';
 import { zoekPaneel } from './zoeken.js';
 import { dinerPagina, modusSchakelaar, leegDiner, huidigConcept, zetConcept } from './diner.js';
 import { duurVeld, totaleTijd } from './duur.js';
+import { aanwijzen, samenvoegen, markeringen } from './aanwijzen.js';
+import { begroeting } from './begroeting.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 
@@ -234,7 +236,7 @@ function viewHome() {
   composerInput.value = '';
   composer.classList.remove('has-text');
   homeEl = h('div', { class: 'home' },
-    h('h1', { class: 'home-title' }, t('home.title')),
+    h('h1', { class: 'home-title' }, begroeting()),
     modusSchakelaar('recept', () => navigate('/diner')),
     composer,
     h('p', { class: 'home-hint' }, t('home.hint'), ' ',
@@ -1439,10 +1441,11 @@ async function verkleinFoto(file) {
 const STAP_TEKST = { wacht: 'bestand.wacht', start: 'bestand.start', pdf: 'bestand.pdf', rechtzetten: 'bestand.rechtzetten', lezen: 'bestand.lezen', nakijken: 'bestand.nakijken', opbouwen: 'bestand.opbouwen' };
 
 // Bestanden naar de server, en wachten tot ze gelezen zijn. Geeft { recipe, onzeker, info }.
-async function leesBestanden(files, { voortgang, verkleind = false } = {}) {
+async function leesBestanden(files, { voortgang, verkleind = false, gebieden = null } = {}) {
   if (files.length > 12) throw new ApiError('te_veel_bestanden', 400);
   voortgang?.(t('bestand.versturen'));
   const fd = new FormData();
+  if (gebieden) fd.append('gebieden', JSON.stringify(gebieden)); // alleen de kaders die je zelf aanwees
   for (const f of files) {
     const klaar = verkleind ? f : await verkleinFoto(f);
     fd.append('bestand', klaar, klaar.name || 'bestand');
@@ -1465,6 +1468,7 @@ async function leesBestanden(files, { voortgang, verkleind = false } = {}) {
     if (st.status === 'klaar') return st;
     if (st.status === 'mislukt') throw new ApiError(st.error || 'bestand_onleesbaar', 422);
     if (st.stap === 'pagina') voortgang?.(t('bestand.pagina', { n: st.pagina, van: st.van }));
+    else if (st.stap === 'kader') voortgang?.(t('bestand.kader', { n: st.pagina, van: st.van }));
     else voortgang?.(t(STAP_TEKST[st.stap] || 'bestand.start'));
     if (Date.now() - start > 15 * 60 * 1000) throw new ApiError('timeout', 504);
   }
@@ -1493,6 +1497,7 @@ async function viewBestanden(files, { klaar } = {}) {
     const verkleind = await Promise.all(files.map((f) => verkleinFoto(f)));
     const kleineFotos = verkleind.filter(isFoto);
     for (let i = 0; i < fotos.length; i++) {
+      fotos[i].bestand = kleineFotos[i]; // om later stukken aan te wijzen en opnieuw te lezen
       try { fotos[i].url = await alsDataUrl(kleineFotos[i]); } catch { /* dan alleen geen voorbeeld */ }
       if (duimen[i] && fotos[i].url) duimen[i].src = fotos[i].url;
     }
@@ -1515,19 +1520,46 @@ function viewBeoordeel(res, alleFotos, { klaar } = {}) {
   const onzeker = res.onzeker || [];
   liveEditor = new LiveEditor(recipe, { system: state.system, lang: getLang(), markeer: onzeker, zoalsGelezen: true });
   const n = onzeker.length;
-  const kop = h('div', { class: 'ed-bar beoordeel-bar no-print' }, h('span', { html: icon(n ? 'edit' : 'check') }),
-    h('span', { class: 'ed-status' }, n ? t('bestand.controleer', { n }) : t('bestand.gelezen')),
-    h('span', { class: 'ed-bar-spacer' }),
-    h('button', { type: 'button', class: 'btn btn-light', onclick: () => {
+  const status = h('span', { class: 'ed-status' }, res.melding || (n ? t('bestand.controleer', { n }) : t('bestand.gelezen')));
+  const kanAanwijzen = fotos.length && fotos.every((x) => x.bestand);
+  // De OCR een handje helpen: zelf aanwijzen wat de titel, ingrediënten en bereiding zijn
+  const helpen = async () => {
+    const gebieden = await aanwijzen(fotos);
+    if (!gebieden || !liveEditor) return;
+    const huidig = liveEditor.recipe();
+    kop.classList.add('bezig');
+    knoppen.forEach((k) => { k.disabled = true; });
+    status.textContent = t('aanwijzen.bezig');
+    try {
+      const st = await leesBestanden(fotos.map((x) => x.bestand), { verkleind: true, gebieden, voortgang: (tekst) => { status.textContent = tekst; } });
+      const nieuw = samenvoegen(huidig, st.deel);
+      const twijfel = markeringen(onzeker, st.onzeker, st.delen || [], recipe, huidig);
+      const delen = (st.delen || []).map((d) => t(`aanwijzen.rol.${d}`).toLowerCase()).join(', ');
+      const melding = t('aanwijzen.gedaan', { delen }) + (twijfel.length ? ` ${t('aanwijzen.nakijken', { n: twijfel.length })}` : '');
+      viewBeoordeel({ recipe: nieuw, onzeker: twijfel, melding }, alleFotos, { klaar });
+    } catch (e) {
+      kop.classList.remove('bezig');
+      knoppen.forEach((k) => { k.disabled = false; });
+      status.textContent = errorText(e.code, e.extra || {});
+    }
+  };
+  const knoppen = [
+    kanAanwijzen ? h('button', { type: 'button', class: 'btn btn-ghost beoordeel-aanwijs', onclick: helpen },
+      h('span', { html: icon('kader') }), h('span', { class: 'lang' }, t('aanwijzen.knop')), h('span', { class: 'kort' }, t('aanwijzen.knopKort'))) : null,
+    h('button', { type: 'button', class: 'btn btn-light beoordeel-klopt', onclick: () => {
       const r = liveEditor.recipe();
       liveEditor = null;
       if (klaar) { klaar(r); return; }
       history.replaceState(null, '', '/');
       showRecipe({ recipe: r, id: null, url: null });
-    } }, h('span', { html: icon('check') }), t('bestand.klopt')));
+    } }, h('span', { html: icon('check') }), t('bestand.klopt')),
+  ].filter(Boolean);
+  const kop = h('div', { class: 'ed-bar beoordeel-bar no-print' }, h('span', { html: icon(n ? 'edit' : 'check') }),
+    status, h('span', { class: 'ed-bar-spacer' }), h('div', { class: 'beoordeel-knoppen' }, ...knoppen));
   const fotoPaneel = fotos.length ? h('aside', { class: 'beoordeel-fotos' },
     fotos.map((x) => h('button', { type: 'button', class: 'beoordeel-foto', onclick: () => openFoto(x.url) }, h('img', { src: x.url, alt: t('bestand.origineel') }))),
-    h('p', { class: 'muted small' }, t('bestand.fotoTip'))) : null;
+    h('p', { class: 'muted small' }, t('bestand.fotoTip')),
+    kanAanwijzen ? h('button', { type: 'button', class: 'beoordeel-help', onclick: helpen }, h('span', { html: icon('kader') }), t('aanwijzen.tip')) : null) : null;
   const thread = h('div', { class: 'thread recipe-thread beoordeel' + (fotoPaneel ? ' met-foto' : '') }, kop,
     h('div', { class: 'beoordeel-raster' }, fotoPaneel, h('div', { class: 'beoordeel-recept' }, liveEditor.el)));
   $('#content').className = 'content';

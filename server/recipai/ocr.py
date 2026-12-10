@@ -86,9 +86,10 @@ def _orden(p):
     return np.float32([p[np.argmin(s)], p[np.argmin(d)], p[np.argmax(s)], p[np.argmax(d)]])
 
 
-def pagina_vinden(img):
+def pagina_vinden(img, met_omrekening=False):
     """De bladzijde zoeken en rechttrekken. None als er geen duidelijke is (een scan, of een foto van zo dichtbij
-    dat de randen buiten beeld vallen).
+    dat de randen buiten beeld vallen). Met met_omrekening: (bladzijde, M), met M de 3x3-matrix van de foto naar de
+    rechtgetrokken bladzijde (of (None, None)).
 
     Twee manieren om de rand te vinden (licht tegen donker, en harde lijnen); een schaduw over de pagina kan de
     eerste in de war brengen. Een kandidaat telt alleen als er (bijna) geen tekst buiten valt, en dan wint de
@@ -129,15 +130,16 @@ def pagina_vinden(img):
                         kandidaten.append((cv2.contourArea(ap), ap))
                     break
     if not kandidaten:
-        return None
+        return (None, None) if met_omrekening else None
     beste = _orden(max(kandidaten, key=lambda k: k[0])[1]) / schaal
     tl, tr, br, bl = beste
     breedte = int(max(np.linalg.norm(tr - tl), np.linalg.norm(br - bl)))
     hoogte = int(max(np.linalg.norm(bl - tl), np.linalg.norm(br - tr)))
     if breedte < 300 or hoogte < 300:
-        return None
+        return (None, None) if met_omrekening else None
     M = cv2.getPerspectiveTransform(beste, np.float32([[0, 0], [breedte, 0], [breedte, hoogte], [0, hoogte]]))
-    return cv2.warpPerspective(img, M, (breedte, hoogte), flags=cv2.INTER_CUBIC)
+    pag = cv2.warpPerspective(img, M, (breedte, hoogte), flags=cv2.INTER_CUBIC)
+    return (pag, M) if met_omrekening else pag
 
 
 def vlak_licht(img):
@@ -148,21 +150,26 @@ def vlak_licht(img):
     return cv2.divide(grijs, achter, scale=235)
 
 
-def voorbewerk(img):
-    """Bladzijde rechttrekken, belichting egaal, en een maat waarop de tekst goed te lezen is."""
+def voorbewerk(img, met_omrekening=False):
+    """Bladzijde rechttrekken, belichting egaal, en een maat waarop de tekst goed te lezen is. Met met_omrekening:
+    (beeld, T), met T de 3x3-matrix van een punt op de foto naar hetzelfde punt in het voorbewerkte beeld."""
     import cv2
-    pag = pagina_vinden(img)
+    import numpy as np
+    pag, M = pagina_vinden(img, met_omrekening=True)
     if pag is None:
-        pag = img
+        pag, M = img, np.eye(3)
     vlak = vlak_licht(pag)
     h, w = vlak.shape[:2]
     lang = max(h, w)
+    f = 1.0
     if lang < 1800:
         f = 2200 / lang
         vlak = cv2.resize(vlak, (int(w * f), int(h * f)), interpolation=cv2.INTER_CUBIC)
     elif lang > 3400:
         f = 3200 / lang
         vlak = cv2.resize(vlak, (int(w * f), int(h * f)), interpolation=cv2.INTER_AREA)
+    if met_omrekening:
+        return vlak, np.diag([f, f, 1.0]) @ M
     return vlak
 
 
@@ -464,6 +471,10 @@ _EENHEID_FOUT = [
     (re.compile(rf"^(\s*{_MAAT})(9)(?=\s+[a-zà-ÿ]{{3,}})"), r"\1 g"),
     (re.compile(r"(?<=\d)[Oo](?=\d|\s*(?:g|gr|ml|cl|dl|kg|l)\b)"), "0"),   # "1O0 g"
     (re.compile(r"(?<=\s)[Oo](?=\d)|^[Oo](?=[.,]\d)"), "0"),
+    (re.compile(rf"^(\s*{_MAAT})(el|tl)(?=\s)"), r"\1 \2"),                    # "1el" -> "1 el" ("250g" blijft zoals in het boek)
+    (re.compile(r"(?<=[a-zà-ÿ])-(?=(?:of|en|and|or|und|oder|ou|et)\s)"), "- "),  # "koolzaad-of" -> "koolzaad- of"
+    (re.compile(r"(?<=[\s:(])[lI](?=\d)"), "1"),                               # "Bereidingstijd: I5 minuten"
+    (re.compile(r"(?<=[:\s])S(?=\s?m[il1][mn])"), "5"),                         # "Kooktijd: Smimuten"
     (re.compile(r"(?<=\d)[lI](?=\d)"), "1"),                                 # "1l0"
     (re.compile(r"^[lI](?=\d|\s*(?:\d|[½¼¾⅓⅔]))"), "1"),
     (re.compile(r"(?<=\d)\s*[°º]\s*[cC]\b"), " °C"),
@@ -520,25 +531,41 @@ def zwakke_plekken(regel):
     return woorden
 
 
+def _lees_rechtop(grijs):
+    """Lezen, en een kwartslag draaien als de foto op zijn kant ligt (de kant met de meeste zekerheid).
+    Geeft (grijs beeld, regels, R) met R de 3x3-matrix van het beeld vóór naar ná het draaien."""
+    import cv2
+    import numpy as np
+    regels = _lees(grijs)
+    if not _staand(regels):
+        return grijs, regels, np.eye(3)
+    h, w = grijs.shape[:2]
+    opties = []
+    for draai, R in ((cv2.ROTATE_90_CLOCKWISE, np.array([[0, -1, h - 1], [1, 0, 0], [0, 0, 1]], float)),
+                     (cv2.ROTATE_90_COUNTERCLOCKWISE, np.array([[0, 1, 0], [-1, 0, w - 1], [0, 0, 1]], float))):
+        g2 = cv2.rotate(grijs, draai)
+        r2 = _lees(g2)
+        opties.append((sum(r["score"] * len(r["tekst"]) for r in r2), g2, r2, R))
+    _, grijs, regels, R = max(opties, key=lambda x: x[0])
+    return grijs, regels, R
+
+
 def lees_ruw(data, voortgang=None):
     """Rechtzetten en lezen (het zware deel). Geeft (grijs beeld, regels van de herkenning)."""
-    import cv2
     img = laad(data)
     if voortgang:
         voortgang("rechtzetten")
     grijs = voorbewerk(img)
     if voortgang:
         voortgang("lezen")
-    regels = _lees(grijs)
-    if _staand(regels):
-        # op zijn kant: een kwartslag draaien (welke kant op? de kant met de meeste zekerheid)
-        opties = []
-        for draai in (cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE):
-            g2 = cv2.rotate(grijs, draai)
-            r2 = _lees(g2)
-            opties.append((sum(r["score"] * len(r["tekst"]) for r in r2), g2, r2))
-        _, grijs, regels = max(opties, key=lambda x: x[0])
+    grijs, regels, _R = _lees_rechtop(grijs)
     return grijs, regels
+
+
+# Een breukteken vooraan een ingrediënt dat de herkenning als letters las ("Vs rode ui", "/s rode ui"): vrijwel
+# zeker ½ (of ¼), maar het blijft gemarkeerd om na te kijken.
+_BREUK_GOK = [(re.compile(r"^(?:/s|/2|/z|Vs|V2|Vz|1/s|1/z)(?=\s+[a-zà-ÿ])"), "½"),
+              (re.compile(r"^(?:/4|V4)(?=\s+[a-zà-ÿ])"), "¼")]
 
 
 def nabewerk(grijs, regels):
@@ -546,11 +573,20 @@ def nabewerk(grijs, regels):
     uit = []
     for r in regels:
         r = _herstel_breuken(grijs, dict(r))
+        gok = False
+        for re_, teken in _BREUK_GOK:
+            if re_.match(r["tekst"].strip()):
+                r["tekst"] = re_.sub(teken, r["tekst"].strip(), count=1)
+                gok = True
+                break
         r["tekst"] = herstel_tekst(r["tekst"]).strip()
         if not r["tekst"]:
             continue
+        zwak = zwakke_plekken(r)
+        if gok and not (zwak and zwak[0][0] == 0):
+            zwak = [(0, len(r["tekst"].split()[0]))] + zwak
         regel = {"tekst": r["tekst"], "x0": r["x0"], "y0": r["y0"], "x1": r["x1"], "y1": r["y1"],
-                 "h": r["y1"] - r["y0"], "score": r["score"], "zwak": zwakke_plekken(r)}
+                 "h": r["y1"] - r["y0"], "score": r["score"], "zwak": zwak}
         # Een scheve regel (gebogen bladzijde): de echte letterhoogte en de hoogte links en rechts
         poly = r.get("poly")
         if poly and len(poly) == 4:
@@ -574,6 +610,98 @@ def lees_pagina(data, voortgang=None):
     if voortgang:
         voortgang("nakijken")
     return nabewerk(grijs, regels)
+
+
+# --------------------------------------------------------------------------- een aangewezen stuk van een foto
+
+def _knip(r, kx0, kx1):
+    """Alleen de woorden van een regel die in het kader staan (horizontaal). Een woord telt als het grotendeels
+    binnen het kader staat. Woorden ernaast horen er ook bij zolang er geen kolomgoot tussen zit: een kader dat
+    ruw getekend is (net door "200 g" of "amandelen"), geeft zo toch de hele regel van die kolom. None als er
+    niets overblijft."""
+    tekst = r["tekst"]
+    xt = r.get("x_tekens")
+    woorden = [(m.start(), m.end()) for m in re.finditer(r"\S+", tekst)]
+    if not woorden:
+        return None
+    if not xt or len(xt) != sum(e - b for b, e in woorden):
+        ov = min(r["x1"], kx1) - max(r["x0"], kx0)
+        return r if ov >= 0.5 * max(1.0, r["x1"] - r["x0"]) else None
+    plek, i = [], 0
+    for b, e in woorden:
+        plek.append((xt[i][0], xt[i + e - b - 1][1], i))
+        i += e - b
+    h = r.get("h") or (r["y1"] - r["y0"])
+    houd = [kx0 <= (wx0 + wx1) / 2 <= kx1 for wx0, wx1, _ in plek]
+    if not any(houd):
+        return None
+    for richting in (1, -1):  # aanvullen naar rechts en naar links
+        rij = range(len(plek)) if richting == 1 else range(len(plek) - 1, -1, -1)
+        for n in rij:
+            buur = n - richting
+            if houd[n] or not (0 <= buur < len(plek)) or not houd[buur]:
+                continue
+            (_a0, a1, _), (b0, _b1, _) = sorted([plek[buur], plek[n]])
+            if b0 - a1 < 1.2 * h:
+                houd[n] = True
+    delen, nieuw_xt, zwak, x0, x1 = [], [], [], None, None
+    oud_zwak = r.get("zwak") or []
+    pos = 0
+    for (b, e), (wx0, wx1, ti), ja in zip(woorden, plek, houd):
+        if not ja:
+            continue
+        if delen:
+            pos += 1
+        if any(zb < e and ze > b for zb, ze in oud_zwak):
+            zwak.append((pos, pos + e - b))
+        delen.append(tekst[b:e])
+        nieuw_xt += xt[ti:ti + e - b]
+        x0 = wx0 if x0 is None else min(x0, wx0)
+        x1 = wx1 if x1 is None else max(x1, wx1)
+        pos += e - b
+    return {**r, "tekst": " ".join(delen), "x0": x0, "x1": x1, "x_tekens": nieuw_xt, "zwak": zwak}
+
+
+def binnen_kader(regels, k):
+    """De regels (of stukken ervan) die in het kader (x0, y0, x1, y1) staan. Een regel telt verticaal mee als
+    minstens 40% van zijn hoogte erin valt: een kader dat net door een regel loopt, is ruw getekend."""
+    kx0, ky0, kx1, ky1 = k
+    uit = []
+    for r in regels:
+        hoog = max(1.0, r["y1"] - r["y0"])
+        if min(r["y1"], ky1) - max(r["y0"], ky0) < 0.4 * hoog:
+            continue
+        marge = 0.3 * (r.get("h") or hoog)
+        if r["x0"] >= kx0 - marge and r["x1"] <= kx1 + marge:
+            uit.append(r)
+            continue
+        stuk = _knip(r, kx0, kx1)
+        if stuk and stuk["tekst"].strip():
+            uit.append(stuk)
+    return uit
+
+
+def lees_voor_kaders(img):
+    """Een foto lezen zoals de automatische modus (rechttrekken, lezen, nakijken), om er daarna de kaders uit te
+    halen die je zelf aanwees. Eén keer per foto. Geeft (pagina, T), met T de 3x3-matrix van een punt op de foto
+    naar hetzelfde punt op de gelezen pagina."""
+    beeld, T = voorbewerk(img, met_omrekening=True)
+    beeld, regels, R = _lees_rechtop(beeld)
+    return nabewerk(beeld, regels), R @ T
+
+
+def kader_uit(pagina, T, foto_vorm, kader):
+    """Wat er op de gelezen pagina in een kader staat dat je op de foto aanwees. kader: (x, y, breedte, hoogte)
+    als deel van de foto (0-1). Geeft een pagina {"breedte", "hoogte", "regels", "uitsnede": True}."""
+    import cv2
+    import numpy as np
+    H, W = foto_vorm[:2]
+    x, y, b, h = kader
+    hoeken = np.float32([[[x * W, y * H]], [[(x + b) * W, y * H]], [[(x + b) * W, (y + h) * H]], [[x * W, (y + h) * H]]])
+    p = cv2.perspectiveTransform(hoeken, np.asarray(T, dtype=np.float64)).reshape(4, 2)
+    k = (float(p[:, 0].min()), float(p[:, 1].min()), float(p[:, 0].max()), float(p[:, 1].max()))
+    return {"breedte": pagina["breedte"], "hoogte": pagina["hoogte"], "regels": binnen_kader(pagina["regels"], k),
+            "uitsnede": True}
 
 
 def warm():

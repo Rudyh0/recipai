@@ -1517,6 +1517,11 @@ def page_text(root, limit=24000):
 
 # ----------------------------------------------------------------------------- ingang
 
+def getal_los(regel):
+    """Een hoeveelheid die aan het woord erna vastzit, los: "2uien" -> "2 uien" (maar "100g" blijft)."""
+    return re.sub(r"^(\d+(?:[.,]\d+)?|[½¼¾⅓⅔⅛])(?=[^\W\d_]{2,})", r"\1 ", regel)
+
+
 def finalize(r, url, meta):
     r = dict(r)
     r["source_url"] = url or ""
@@ -1547,7 +1552,7 @@ def finalize(r, url, meta):
     r["title"] = t
     r["title"] = r.get("title", "")[:200]
     for g in r.get("ingredient_groups") or []:
-        g["items"] = [re.sub(r"^(\d+(?:[.,]\d+)?|[½¼¾⅓⅔⅛])(?=[^\W\d_]{2,})", r"\1 ", x) for x in g.get("items") or []]
+        g["items"] = [getal_los(x) for x in g.get("items") or []]
     # Stappen die zelf al genummerd zijn ("1 Was het vlees", "2 Marineer ..."): het nummer toont de app al
     for g in r.get("instruction_groups") or []:
         st = g.get("steps") or []

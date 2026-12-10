@@ -252,6 +252,93 @@ class Structuur(unittest.TestCase):
             self.assertEqual(ocr.herstel_tekst(oud), nieuw)
 
 
+def regel(tekst, y, x0=100, h=30, **extra):
+    """Een regel zoals de OCR hem geeft, met een plek per teken (zonder spaties)."""
+    xt, x = [], x0
+    for c in tekst:
+        if c == " ":
+            x += 0.3 * h
+            continue
+        xt.append([x, x + 0.55 * h])
+        x += 0.6 * h
+    return {"tekst": tekst, "x0": x0, "x1": x, "y0": y, "y1": y + h, "h": h, "score": 0.99, "zwak": [], "x_tekens": xt, **extra}
+
+
+class Kaders(unittest.TestCase):
+    """Zelf aangewezen kaders: controleren, de woorden erin, en de opbouw per rol (zonder OCR)."""
+
+    def test_kaders_controleren(self):
+        goed = bestanden.controleer_gebieden([{"foto": 0, "rol": "titel", "x": 0.1, "y": 0.1, "b": 0.95, "h": 0.1}], 1)
+        self.assertEqual(goed, [{"foto": 0, "rol": "titel", "x": 0.1, "y": 0.1, "b": 0.9, "h": 0.1}])  # binnen de foto
+        for fout in ([], "x", [{"foto": 1, "rol": "titel", "x": 0, "y": 0, "b": 0.5, "h": 0.5}],
+                     [{"foto": 0, "rol": "saus", "x": 0, "y": 0, "b": 0.5, "h": 0.5}],
+                     [{"foto": 0, "rol": "titel", "x": 0, "y": 0, "b": 0.001, "h": 0.5}],
+                     [{"foto": 0, "rol": "titel", "x": "a", "y": 0, "b": 0.5, "h": 0.5}],
+                     [{"foto": 0, "rol": "titel", "x": float("nan"), "y": 0, "b": 0.5, "h": 0.5}],
+                     [{"foto": True, "rol": "titel", "x": 0, "y": 0, "b": 0.5, "h": 0.5}],
+                     [{"foto": 0, "rol": "titel", "x": 0, "y": 0, "b": 0.5, "h": 0.5}] * 25):
+            with self.assertRaises(bestanden.BestandFout, msg=repr(fout)[:80]):
+                bestanden.controleer_gebieden(fout, 1)
+
+    def test_woorden_in_het_kader(self):
+        from recipai import ocr
+        # Een regel over twee kolommen: links het ingrediënt, rechts (na een goot) de bereiding
+        r = regel("20 g geschaafde amandelen Maak de", 500)
+        links = len("20 g geschaafde amandelen".replace(" ", ""))
+        midden = r["x_tekens"][links - 1][1]  # einde van "amandelen"
+        for p in r["x_tekens"][links:]:       # de goot: "Maak de" schuift 200 px op
+            p[0] += 200
+            p[1] += 200
+        r["x1"] += 200
+        # Een ruw kader dat door "amandelen" loopt, geeft toch het hele ingrediënt (en niets van de bereiding)
+        uit = ocr.binnen_kader([r], (90, 490, midden - 60, 540))
+        self.assertEqual([x["tekst"] for x in uit], ["20 g geschaafde amandelen"])
+        # Een kader dat net door het begin loopt: ook het hele ingrediënt
+        self.assertEqual(ocr.binnen_kader([r], (140, 490, midden + 20, 540))[0]["tekst"], "20 g geschaafde amandelen")
+        # Alleen de bereiding
+        self.assertEqual(ocr.binnen_kader([r], (midden + 150, 490, 2000, 540))[0]["tekst"], "Maak de")
+        # Verticaal: een regel die maar voor een klein stukje in het kader valt, hoort er niet bij
+        self.assertEqual(ocr.binnen_kader([r], (0, 523, 2000, 700)), [])
+        self.assertEqual(len(ocr.binnen_kader([r], (0, 510, 2000, 700))), 1)
+
+    def test_opbouw_per_rol(self):
+        pagina = lambda regels: structuur.regels_uit_paginas([{"breedte": 1000, "hoogte": 1400, "regels": regels, "uitsnede": True}])  # noqa: E731
+        ingr = pagina([regel("800 g champignons", 100), regel("½ rode ui", 140, zwak=[(0, 1)]), regel("Yoghurtmayonaise", 196),
+                       regel("1 eierdooier", 236), regel("100-150 ml zonnebloem-,", 276), regel("koolzaad- of druivenpitolie", 316),
+                       regel("Zout en peper", 356)])
+        stap1 = pagina([regel("Maak de champignons schoon en", 100), regel("snijd ze in plakjes.", 140),
+                        regel("Meng de eierdooier met de", 200), regel("mosterd en de azijn tot", 240)])
+        stap2 = pagina([regel("een gladde saus. Breng op", 100), regel("smaak met zout.", 140),
+                        regel("Rooster de amandelen in", 200), regel("een droge pan.", 240)])
+        deel, onzeker, delen = structuur.maak_delen([
+            ("titel", pagina([regel("Salade met champig-", 50, h=60), regel("nons", 120, h=60)])),
+            ("ingredienten", ingr), ("bereiding", stap1), ("bereiding", stap2),
+            ("porties", pagina([regel("Voor 4 personen Bereidingstijd: 15 minuten Kooktijd: 5 minuten", 30)])),
+            ("tip", pagina([regel("Lekker met brood.", 30)])),
+        ])
+        self.assertEqual(deel["title"], "Salade met champignons")
+        self.assertEqual(deel["ingredient_groups"], [
+            {"name": "", "items": ["800 g champignons", "½ rode ui"]},
+            {"name": "Yoghurtmayonaise", "items": ["1 eierdooier", "100-150 ml zonnebloem-, koolzaad- of druivenpitolie", "Zout en peper"]}])
+        # de zin loopt door in het tweede kader; daarna een nieuwe stap
+        self.assertEqual(deel["instruction_groups"][0]["steps"], [
+            "Maak de champignons schoon en snijd ze in plakjes.",
+            "Meng de eierdooier met de mosterd en de azijn tot een gladde saus. Breng op smaak met zout.",
+            "Rooster de amandelen in een droge pan."])
+        self.assertEqual((deel["servings"], deel["prep_min"], deel["cook_min"]), (4, 15, 5))
+        self.assertEqual(deel["notes"], "Lekker met brood.")
+        self.assertEqual(delen, ["titel", "ingredienten", "bereiding", "porties", "tip"])
+        self.assertEqual(onzeker, [{"waar": "ingr", "groep": 0, "index": 1, "woorden": ["½"]}])
+        # Alleen een getal of een tijd in een kader: dan is het wat het kader zegt
+        deel, _, delen = structuur.maak_delen([("porties", pagina([regel("6", 10)])), ("kooktijd", pagina([regel("1½ uur", 10)])),
+                                               ("bereidingstijd", pagina([regel("20 min.", 10)]))])
+        self.assertEqual((deel["servings"], deel["cook_min"], deel["prep_min"]), (6, 90, 20))
+        self.assertEqual(delen, ["porties", "bereidingstijd", "kooktijd"])
+        # Een kader voor de porties pakt geen getal van een tijd
+        deel, _, _ = structuur.maak_delen([("porties", pagina([regel("Kooktijd: 5 minuten", 10)]))])
+        self.assertEqual((deel.get("servings"), deel.get("cook_min")), (None, 5))
+
+
 @unittest.skipUnless(OCR, "rapidocr of een lettertype ontbreekt")
 class Fotos(unittest.TestCase):
     VERWACHT_INGR = ["1 kg pompoen", "2 uien", "½ tl kaneel", "¼ l slagroom", "1½ el olijfolie", "750 ml groentebouillon",
@@ -274,6 +361,30 @@ class Fotos(unittest.TestCase):
     def test_foto_op_zijn_kant(self):
         r, _, _ = bestanden.lees([("pagina.jpg", kookboekfoto(draai=90, kolommen=False))])
         self.controleer(r)
+
+    def test_zelf_aangewezen_kaders(self):
+        W, H = 1700, 2300
+        k = lambda rol, x0, y0, x1, y1: {"foto": 0, "rol": rol, "x": x0 / W, "y": y0 / H, "b": (x1 - x0) / W, "h": (y1 - y0) / H}  # noqa: E731
+        gebieden = bestanden.controleer_gebieden([
+            k("titel", 100, 160, 1500, 360),
+            k("ingredienten", 95, 600, 300, 1180),   # ruw: loopt door de langere regels heen
+            k("bereiding", 820, 600, 1660, 2150),
+            k("porties", 100, 390, 1500, 450),
+        ], 1)
+        deel, onzeker, info = bestanden.lees_gebieden([("pagina.jpg", kookboekfoto())], gebieden)
+        self.assertEqual(deel["title"], "Romige pompoensoep met geroosterde pitten")
+        self.assertEqual(deel["ingredient_groups"], [{"name": "", "items": self.VERWACHT_INGR}])
+        stappen = deel["instruction_groups"][0]["steps"]
+        self.assertEqual(len(stappen), 4)
+        self.assertTrue(stappen[0].startswith("Verwarm de oven voor op 200 °C"), stappen[0])
+        self.assertEqual((deel["servings"], deel["total_min"]), (4, 45))
+        self.assertEqual(info["delen"], ["titel", "ingredienten", "bereiding", "porties"])
+        # En op een foto die op zijn kant ligt (je wijst aan op de foto zoals je hem ziet). Een kwartslag tegen de
+        # klok in: (x, y) wordt (y, 1700 - x), dus het kader x 95-300, y 600-1180 wordt x 600-1180, y 1400-1605.
+        gedraaid = bestanden.controleer_gebieden([{"foto": 0, "rol": "ingredienten", "x": 600 / 2300, "y": 1400 / 1700,
+                                                   "b": 580 / 2300, "h": 205 / 1700}], 1)
+        deel, _, _ = bestanden.lees_gebieden([("pagina.jpg", kookboekfoto(draai=90))], gedraaid)
+        self.assertEqual(deel["ingredient_groups"][0]["items"], self.VERWACHT_INGR)
 
     def test_gescande_pdf(self):
         if not shutil.which("pdftoppm"):
@@ -323,6 +434,27 @@ class Api(unittest.TestCase):
         self.assertEqual(st["recipe"]["ingredient_groups"][0]["items"], Fotos.VERWACHT_INGR)
         self.assertEqual(st["recipe"]["lang"], "nl")
         self.assertEqual(st["recipe"]["method"], "bestand")
+        # Alleen een kader voor de titel: dan komt alleen de titel terug
+        gebieden = json.dumps([{"foto": 0, "rol": "titel", "x": 100 / 1700, "y": 160 / 2300, "b": 1400 / 1700, "h": 200 / 2300}])
+        body2 = (f"--{grens}\r\nContent-Disposition: form-data; name=\"gebieden\"\r\n\r\n{gebieden}\r\n").encode() + body
+        req = urllib.request.Request(self.url + "/api/bestand", data=body2, method="POST",
+                                     headers={"Content-Type": f"multipart/form-data; boundary={grens}", "X-RecipAI": "1"})
+        with urllib.request.urlopen(req, timeout=30) as res:
+            job = json.loads(res.read())["job"]
+        for _ in range(240):
+            with urllib.request.urlopen(f"{self.url}/api/bestand/{job}", timeout=30) as res:
+                st = json.loads(res.read())
+            if st["status"] in ("klaar", "mislukt"):
+                break
+            time.sleep(0.5)
+        self.assertEqual(st, {"status": "klaar", "deel": {"title": "Romige pompoensoep met geroosterde pitten"}, "delen": ["titel"], "onzeker": []})
+        # Kaders die niet kloppen: meteen een duidelijke fout
+        slecht = (f"--{grens}\r\nContent-Disposition: form-data; name=\"gebieden\"\r\n\r\n[{{\"foto\": 3, \"rol\": \"titel\"}}]\r\n").encode() + body
+        req = urllib.request.Request(self.url + "/api/bestand", data=slecht, method="POST",
+                                     headers={"Content-Type": f"multipart/form-data; boundary={grens}", "X-RecipAI": "1"})
+        with self.assertRaises(urllib.error.HTTPError) as c:
+            urllib.request.urlopen(req, timeout=30)
+        self.assertEqual((c.exception.code, json.loads(c.exception.read())["error"]), (400, "gebieden_ongeldig"))
         # Zonder het CSRF-teken mag het niet
         req = urllib.request.Request(self.url + "/api/bestand", data=body, method="POST",
                                      headers={"Content-Type": f"multipart/form-data; boundary={grens}"})

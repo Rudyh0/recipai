@@ -252,7 +252,8 @@ export function dinerPagina(ctx, startDiner) {
     g.fout = null;
     tekenGangen();
     try {
-      const recipe = await ctx.leesBestanden(files, { voortgang: (tekst) => { g.bezig = tekst; tekenGangen(); }, controleren: true });
+      const gelezen = await ctx.leesBestanden(files, { voortgang: (tekst) => { g.bezig = tekst; tekenGangen(); } });
+      const recipe = gelezen?.recipe;
       if (!recipe) { g.bezig = null; tekenGangen(); return; }
       await zetRecept(g, recipe);
     } catch (e) {
