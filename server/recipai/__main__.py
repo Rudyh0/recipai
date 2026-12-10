@@ -297,15 +297,16 @@ def _lees(a):
     if r is None and archief.aan():
         print("Nu een bewaarde kopie uit het Internet Archive...")
         try:
-            html, ts, waar = archief.haal(url, deadline=time.time() + 60)
+            html, ts, waar = archief.haal(url, deadline=time.time() + 60,
+                                          controle=lambda h: extract_recipe(h, url)[0] is not None)
             r, hoe = extract_recipe(html, url)[0], f"het Internet Archive (versie van {archief.datum(ts)}, {waar})"
-            if r is None:
-                print("Archief: kopie gevonden, maar geen recept erin")
         except FetchError as e:
             print(f"Archief: {e.code}" + (f" ({'; '.join(archief.haal.fouten)})" if archief.haal.fouten else ""))
             if e.code == "archief_druk":
-                print("Het archief weert deze server even (te veel aanvragen). RecipAI laat het nu een kwartier met rust;")
-                print(f"probeer het daarna nog eens. Of open de kopie in je eigen browser en stuur hem door: {e.detail}")
+                minuten = max(1, -(-archief.wachttijd() // 60))
+                print("Het archief houdt deze server even tegen (te veel aanvragen vanaf dit serveradres). RecipAI laat het")
+                print(f"nu {minuten} minuten met rust; probeer het daarna nog eens. Of open de kopie in je eigen browser en")
+                print(f"stuur hem door: {e.detail}")
     if r is None:
         print("Geen recept gevonden.")
         return 1

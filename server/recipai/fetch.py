@@ -184,6 +184,7 @@ def fetch_html(url, accept_language="nl-NL,nl;q=0.9,en;q=0.8", soort="html", tim
             status = resp.status
             ctype = resp.getheader("Content-Type", "")
             cenc = resp.getheader("Content-Encoding", "")
+            opnieuw_na = resp.getheader("Retry-After", "")
         except FetchError:
             raise
         except (socket.timeout, TimeoutError) as e:
@@ -199,7 +200,9 @@ def fetch_html(url, accept_language="nl-NL,nl;q=0.9,en;q=0.8", soort="html", tim
             raise FetchError("too_large")
         body = _decode_body(body, cenc)
         if status in (401, 403, 429, 503):
-            raise FetchError("blocked_by_site", str(status))
+            fout = FetchError("blocked_by_site", str(status))
+            fout.retry_after = opnieuw_na  # hoe lang de site (of het archief) wil dat we wachten
+            raise fout
         if status == 404 or status == 410:
             raise FetchError("not_found")
         if status >= 400:

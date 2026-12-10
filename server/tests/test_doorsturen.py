@@ -6,6 +6,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -54,10 +55,27 @@ class NepWereld:
                     rijen = [["timestamp", "statuscode"]]
                     if url.endswith("/site/alleen-cdx"):
                         rijen += [["20240101000000", "200"], ["20250605080910", "200"]]
+                    if url.endswith("/site/oud-recept"):
+                        rijen += [["20250101000000", "200"]]
                     return self._stuur(200, json.dumps(rijen), "application/json")
                 if pad.path.startswith("/web/") and pad.path.endswith("/site/druk"):
                     nep.archief_vragen.append("kopie:druk")
                     return self._stuur(429, "Too Many Requests", "text/html")
+                if pad.path.startswith("/web/") and pad.path.endswith("/site/druk-kort"):
+                    nep.archief_vragen.append("kopie:druk-kort")
+                    return self._stuur(429, "Too Many Requests", "text/html", {"Retry-After": "120"})
+                if pad.path.startswith("/web/"):
+                    nep.archief_vragen.append("kopie:" + pad.path.split("/")[2])
+                if pad.path.startswith("/web/") and pad.path.endswith("/site/oud-recept"):
+                    if "/2id_/" in pad.path:  # de nieuwste kopie is een cookiemuur, zonder recept
+                        self.send_response(302)
+                        self.send_header("Location", "/web/20260101000000id_/" + pad.path.split("/", 3)[3])
+                        self.end_headers()
+                        return None
+                    if "/20260101000000id_/" in pad.path:
+                        return self._stuur(200, "<html><body>" + "Accepteer onze cookies. " * 40 + "</body></html>", "text/html")
+                    if "/20250101000000id_/" in pad.path:
+                        return self._stuur(200, RECEPT, "text/html")
                 if pad.path.startswith("/web/") and pad.path.endswith("/site/alleen-cdx") and "/20250605080910id_/" in pad.path:
                     return self._stuur(200, RECEPT, "text/html")
                 if pad.path.startswith("/web/"):
@@ -73,9 +91,11 @@ class NepWereld:
                     return self._stuur(404, "niet in het archief", "text/plain")
                 return self._stuur(404, "?", "text/plain")
 
-            def _stuur(self, status, tekst, ctype):
+            def _stuur(self, status, tekst, ctype, kop=None):
                 data = tekst.encode("utf-8")
                 self.send_response(status)
+                for k, v in (kop or {}).items():
+                    self.send_header(k, v)
                 self.send_header("Content-Type", f"{ctype}; charset=utf-8")
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
@@ -131,6 +151,12 @@ class Doorsturen(unittest.TestCase):
 
     def setUp(self):
         archief._rust_tot = 0.0  # geen rustperiode van een vorige test
+        self.oude_tussentijd = archief.MIN_TUSSENTIJD
+        archief.MIN_TUSSENTIJD = 0  # vlot testen; de tussentijd zelf heeft een eigen test
+        self.wereld.archief_vragen.clear()
+
+    def tearDown(self):
+        archief.MIN_TUSSENTIJD = self.oude_tussentijd
 
     def test_archief_te_druk(self):
         # Het archief zegt 429: meteen stoppen, een kwartier rust, en de app krijgt het adres van de kopie.
@@ -138,13 +164,49 @@ class Doorsturen(unittest.TestCase):
         s, _, raw = self.call("POST", "/api/import", {"url": site, "fresh": True})
         d = json.loads(raw)
         self.assertEqual((s, d["error"], d["archief"]), (422, "blocked_by_site", "druk"))
-        self.assertTrue(d["archief_url"].endswith("/web/20250312104500/" + site), d["archief_url"])
-        self.assertEqual(self.wereld.archief_vragen.count("kopie:druk"), 1)  # niet opnieuw aangedrongen
+        self.assertTrue(d["archief_url"].endswith("/web/2/" + site), d["archief_url"])  # het archief stuurt door
+        self.assertTrue(880 <= d["archief_wacht"] <= 900, d["archief_wacht"])  # geen Retry-After: een kwartier
+        self.assertEqual(self.wereld.archief_vragen, ["kopie:druk"])  # één aanvraag, niet opnieuw aangedrongen
         self.assertTrue(archief.druk())
         voor = len(self.wereld.archief_vragen)
         s, _, raw = self.call("POST", "/api/import", {"url": self.wereld.basis + "/site/koekjes", "fresh": True})
         self.assertEqual(json.loads(raw)["archief"], "druk")
         self.assertEqual(len(self.wereld.archief_vragen), voor)  # tijdens de rust: het archief niet lastigvallen
+
+    def test_archief_vraagt_zelf_hoe_lang(self):
+        # Met Retry-After: zo lang rust als het archief vraagt (hier twee minuten), en dat hoort de app ook
+        s, _, raw = self.call("POST", "/api/import", {"url": self.wereld.basis + "/site/druk-kort", "fresh": True})
+        d = json.loads(raw)
+        self.assertEqual(d["archief"], "druk")
+        self.assertTrue(100 <= d["archief_wacht"] <= 120, d["archief_wacht"])
+        for waarde, verwacht in (("120", 120), ("5", 60), ("99999", 7200), ("", 900), ("onzin", 900)):
+            fout = archief.FetchError("blocked_by_site", "429")
+            fout.retry_after = waarde
+            self.assertEqual(archief._rust_na(fout), verwacht, waarde)
+        fout.retry_after = time.strftime("%a, %d %b %Y %H:%M:%S GMT", time.gmtime(time.time() + 600))
+        self.assertTrue(590 <= archief._rust_na(fout) <= 600)
+
+    def test_een_aanvraag_is_genoeg(self):
+        # Meestal stuurt het archief meteen door naar de nieuwste kopie: geen zoekdienst en geen lijst nodig
+        s, _, raw = self.call("POST", "/api/import", {"url": self.wereld.basis + "/site/koekjes", "fresh": True})
+        self.assertEqual(s, 200, raw)
+        self.assertEqual(self.wereld.archief_vragen, ["kopie:2id_", "kopie:20250312104500id_"])  # de doorverwijzing telt mee
+
+    def test_nieuwste_kopie_zonder_recept(self):
+        # De nieuwste kopie is een cookiemuur: dan de nieuwste kopie die wel goed was, uit de lijst van het archief
+        site = self.wereld.basis + "/site/oud-recept"
+        s, _, raw = self.call("POST", "/api/import", {"url": site, "fresh": True})
+        self.assertEqual(s, 200, raw)
+        self.assertEqual(json.loads(raw)["recipe"]["via"], "archief:2025-01-01")
+        self.assertEqual(self.wereld.archief_vragen,
+                         ["kopie:2id_", "kopie:20260101000000id_", "cdx:" + site, "kopie:20250101000000id_"])
+
+    def test_tijd_tussen_aanvragen(self):
+        # Nooit een salvo: tussen twee aanvragen bij het archief zit steeds even tijd
+        archief.MIN_TUSSENTIJD = 0.4
+        begin = time.time()
+        archief.haal(self.wereld.basis + "/site/alleen-cdx")  # nieuwste (404), lijst, kopie: drie aanvragen
+        self.assertGreaterEqual(time.time() - begin, 0.8)
 
     def test_kopie_uit_je_eigen_browser(self):
         # De app wees de kopie aan; je opent hem zelf en stuurt hem door: dan telt het oorspronkelijke adres.
@@ -181,13 +243,13 @@ class Doorsturen(unittest.TestCase):
         self.assertEqual((s, d["error"], d["archief"]), (422, "blocked_by_site", False))
 
     def test_archief_via_cdx(self):
-        # De zoekdienst zegt "geen kopie" (dat doet hij soms ten onrechte); de CDX-lijst kent er wel een.
+        # Het archief stuurt niet door naar een kopie; de lijst met kopieën (CDX) kent er wel een.
         html_text, ts, _ = archief.haal(self.wereld.basis + "/site/alleen-cdx")
         self.assertEqual(ts, "20250605080910")  # de nieuwste
         self.assertIn("Chewy Chocolate Chip", html_text)
 
     def test_archief_zonder_zoekdienst(self):
-        # De zoekdienst van het archief geeft niets terug: dan het archief zelf om de nieuwste kopie vragen.
+        # De zoekdienst van het archief (archive.org/wayback/available) is niet nodig: het archief stuurt zelf door.
         with Omgeving(RECIPAI_ARCHIEF_API=self.wereld.basis + "/bestaat-niet"):
             html_text, ts, archief_url = archief.haal(self.wereld.basis + "/site/koekjes")
         self.assertEqual(ts, "20250312104500")

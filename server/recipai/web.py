@@ -647,18 +647,25 @@ def make_handler(app):
             if recipe is None and fout in ("blocked_by_site", "no_recipe", "timeout", "unreachable", "not_found", "http_error") \
                     and archief.aan() and time.time() < deadline - 5:
                 geprobeerd["archief"] = True
+                gelezen = {}
+
+                def bruikbaar(html_text):
+                    # Alleen een kopie met een recept telt; anders probeert het archief een oudere goede kopie
+                    gelezen["recipe"] = uitlezen(html_text, url)
+                    return gelezen["recipe"] is not None
                 try:
-                    html_text, ts, archief_url = archief.haal(url, deadline=deadline)
-                    recipe = uitlezen(html_text, url)
+                    html_text, ts, archief_url = archief.haal(url, deadline=deadline, controle=bruikbaar)
+                    recipe = gelezen.get("recipe")
                     if recipe is not None:
                         recipe["via"] = f"archief:{archief.datum(ts)}"
                         self.log_message("Uit het archief (%s): %s", ts, url)
                 except FetchError as e:
-                    self.log_error("Ook niet in het archief %s: %s", url, e)
+                    self.log_error("Ook niet in het archief %s: %s (%s)", url, e, "; ".join(archief.haal.fouten))
                     if e.code == "archief_druk":
                         # Het archief weert de server even (te veel aanvragen): je eigen browser kan de kopie wel openen.
                         geprobeerd["archief"] = "druk"
                         geprobeerd["archief_url"] = e.detail if str(e.detail).startswith("http") else ""
+                        geprobeerd["archief_wacht"] = archief.wachttijd()
             if recipe is None:
                 raise ApiError(422, fout or "no_recipe", {"ai": ai.enabled(), **geprobeerd})
             app.db.cache_put(url, recipe)

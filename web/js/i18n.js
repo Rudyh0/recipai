@@ -106,9 +106,11 @@ const STRINGS = {
     'error.partBrowserNoRecipe': ', ook niet met de eigen browser van RecipAI',
     'error.partArchiveNoRecipe': ' en ook niet in het Internet Archive',
     'error.archiveNone': 'Het Internet Archive heeft er ook geen kopie van.',
-    'error.partArchiveBusy': ', en het Internet Archive laat RecipAI op dit moment even niet binnen (te veel aanvragen)',
-    'error.archiveBusy': 'Het Internet Archive laat RecipAI op dit moment even niet binnen (te veel aanvragen).',
-    'error.archiveBusyHint': 'Probeer het over een kwartier opnieuw. Of open de kopie in het archief en stuur hem door vanuit je eigen browser (Delen → Naar RecipAI, of de bladwijzer).',
+    'error.partArchiveBusy': ', en het Internet Archive houdt de server van RecipAI nu tegen (te veel aanvragen vanaf dit serveradres, niet alleen van jou)',
+    'error.archiveBusy': 'Het Internet Archive houdt de server van RecipAI op dit moment tegen (te veel aanvragen vanaf dit serveradres, niet alleen van jou).',
+    'error.archiveBusyHint': 'Probeer het over {wanneer} opnieuw. Of open de kopie in het archief en stuur hem door vanuit je eigen browser (Delen → Naar RecipAI, of de bladwijzer).',
+    'error.eenMinuut': 'een minuut',
+    'error.minuten': '{n} minuten',
     'error.openArchive': 'Open de kopie in het archief',
     'error.forwardHint': 'Stuur het recept door vanuit je eigen browser (dat werkt altijd), of plak de tekst.',
     'error.page_expired': 'De pagina uit je browser kwam niet (meer) aan. Stuur hem nog een keer door.',
@@ -590,9 +592,11 @@ const STRINGS = {
     'error.partBrowserNoRecipe': ", not even with its own browser",
     'error.partArchiveNoRecipe': " and not in the Internet Archive either",
     'error.archiveNone': "The Internet Archive doesn't have a copy either.",
-    'error.partArchiveBusy': ', and the Internet Archive is turning RecipAI away right now (too many requests)',
-    'error.archiveBusy': 'The Internet Archive is turning RecipAI away right now (too many requests).',
-    'error.archiveBusyHint': 'Try again in fifteen minutes. Or open the copy in the archive and send it from your own browser (Share → To RecipAI, or the bookmarklet).',
+    'error.partArchiveBusy': ', and the Internet Archive is holding back the RecipAI server right now (too many requests from this server address, not just yours)',
+    'error.archiveBusy': 'The Internet Archive is holding back the RecipAI server right now (too many requests from this server address, not just yours).',
+    'error.archiveBusyHint': 'Try again in {wanneer}. Or open the copy in the archive and send it from your own browser (Share → To RecipAI, or the bookmarklet).',
+    'error.eenMinuut': 'a minute',
+    'error.minuten': '{n} minutes',
     'error.openArchive': 'Open the copy in the archive',
     'error.forwardHint': 'Send the recipe from your own browser (that always works), or paste the text.',
     'error.page_expired': "The page from your browser didn't arrive (or has expired). Please send it again.",
@@ -1017,7 +1021,10 @@ export function errorText(code, extra = {}) {
     const browser = extra.browser ? t(code === 'no_recipe' ? 'error.partBrowserNoRecipe' : 'error.partBrowser') : '';
     const archief = extra.archief === 'druk' ? t('error.partArchiveBusy')
       : extra.archief ? t(code === 'no_recipe' ? 'error.partArchiveNoRecipe' : 'error.partArchive') : '';
-    const hint = extra.archief === 'druk' ? t('error.archiveBusyHint') : t('error.forwardHint');
+    // Zo lang als het archief zelf vroeg te wachten (de server houdt dat bij); anders een kwartier
+    const minuten = Math.max(1, Math.ceil((Number(extra.archief_wacht) || 900) / 60));
+    const wanneer = minuten === 1 ? t('error.eenMinuut') : t('error.minuten', { n: minuten });
+    const hint = extra.archief === 'druk' ? t('error.archiveBusyHint', { wanneer }) : t('error.forwardHint');
     if (code === 'blocked_by_site') return `${t('error.blockedFull', { browser, archief })} ${hint}`;
     if (code === 'no_recipe') return `${t('error.noRecipeFull', { browser, archief })} ${hint}`;
     const basis = errorText(code, {});
