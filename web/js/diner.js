@@ -266,8 +266,9 @@ export function dinerPagina(ctx, startDiner) {
   function kiesUitBoek(g, zoek = '') {
     if (!state.user) { ctx.openAuth('login', { reason: t('diner.boekInloggen') }); return; }
     const label = gangLabel(g.naam);
-    const heeftLabel = label && state.library.recipes.some((r) => (r.labels?.gang || []).includes(label));
-    const paneel = zoekPaneel(state.library.recipes, {
+    const recepten = [...state.library.recipes, ...(state.library.huishouden?.recepten || [])];
+    const heeftLabel = label && recepten.some((r) => (r.labels?.gang || []).includes(label));
+    const paneel = zoekPaneel(recepten, {
       knopTekst: t('diner.kies'),
       start: { q: zoek, gang: heeftLabel ? [label] : [] },
       kies: async (r) => {
@@ -276,7 +277,8 @@ export function dinerPagina(ctx, startDiner) {
         tekenGangen();
         try {
           const res = await api('GET', `recipes/${r.id}`);
-          await zetRecept(g, res.recipe, { recept_id: r.id });
+          // Een recept van iemand uit je huishouden: als kopie in het diner (zijn recept kan veranderen of verdwijnen)
+          await zetRecept(g, res.recipe, r.van ? {} : { recept_id: r.id });
         } catch (e) {
           g.bezig = null;
           g.fout = errorText(e.code);

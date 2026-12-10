@@ -10,6 +10,7 @@ import { dinerPagina, modusSchakelaar, leegDiner, huidigConcept, zetConcept } fr
 import { duurVeld, totaleTijd } from './duur.js';
 import { aanwijzen, samenvoegen, markeringen } from './aanwijzen.js';
 import { begroeting } from './begroeting.js';
+import { huishoudenSectie, uitnodigingKaarten, huishoudenPagina, doeMeePagina } from './huishouden.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 
@@ -59,7 +60,7 @@ async function loadLibrary() {
   try {
     state.library = await api('GET', 'library');
   } catch (e) {
-    if (e.status === 401) { state.user = null; state.library = { folders: [], recipes: [], diners: [] }; }
+    if (e.status === 401) { state.user = null; state.library = { folders: [], recipes: [], diners: [], huishouden: null, uitnodigingen: [] }; }
   }
 }
 
@@ -189,6 +190,8 @@ function route() {
   }
   if (path === '/ontvang') return viewOntvang();
   if (path === '/zoeken') return viewZoeken();
+  if (path === '/huishouden') return viewHuishouden();
+  if ((m = path.match(/^\/huishouden\/doe-mee\/([A-Za-z0-9_-]{4,64})$/))) return viewDoeMee(m[1]);
   if (path === '/diner') return viewDiner(null, q.get('gang'));
   if ((m = path.match(/^\/diner\/([A-Za-z0-9]+)$/))) return viewDiner(m[1], q.get('gang'));
   if ((m = path.match(/^\/recipe\/([A-Za-z0-9]+)$/))) return openSaved(m[1]);
@@ -382,6 +385,10 @@ function showRecipe(cur, keepScroll = false) {
       h('span', { class: 'terug-pijl', html: icon('chevronRight') }), h('span', null, t('diner.terug', { titel: d.titel || t('diner.standaardTitel') })),
       g.naam ? h('span', { class: 'muted' }, ` · ${g.naam}`) : null));
   } else if (cur.url && !cur.id) thread.append(userBubble(cur.url));
+  if (cur.van) {
+    thread.append(h('div', { class: 'huis-van no-print' }, h('span', { html: icon('users') }),
+      h('span', null, t('huis.receptVan', { naam: cur.van.naam })), h('span', { class: 'muted' }, ` · ${t('huis.bewerkUitleg')}`)));
+  }
   thread.append(recipeView.el);
   $('#content').className = 'content';
   $('#content').replaceChildren(thread);
@@ -400,6 +407,7 @@ function showRecipe(cur, keepScroll = false) {
 function renderRecipeActions() {
   const cur = state.current;
   if (!cur) return;
+  if (cur.van) return renderHuisActions(cur);
   const saved = !!cur.id;
   const shareBtn = h('button', { class: 'btn btn-ghost', onclick: shareCurrent }, h('span', { html: icon('share') }), h('span', { class: 'hide-sm' }, t('recipe.share')));
   const saveBtn = saved
@@ -419,6 +427,35 @@ function renderRecipeActions() {
     openMenu(more, items);
   });
   setTop(shareBtn, saveBtn, more);
+}
+
+// Een recept van iemand uit je huishouden: lezen, een kopie bewaren, of bewerken (dat bewaart ook een kopie).
+function renderHuisActions(cur) {
+  const shareBtn = h('button', { class: 'btn btn-ghost', onclick: shareCurrent }, h('span', { html: icon('share') }), h('span', { class: 'hide-sm' }, t('recipe.share')));
+  const kopieBtn = h('button', { class: 'btn btn-light', onclick: () => bewaarKopie(cur, cur.recipe) }, h('span', { html: icon('bookmark') }), t('huis.bewaarKopie'));
+  const more = h('button', { class: 'icon-btn', 'aria-label': t('recipe.more'), title: t('recipe.more'), html: icon('more') });
+  more.addEventListener('click', () => openMenu(more, [
+    { icon: 'edit', label: t('recipe.edit'), onclick: () => showRecipe({ ...cur, bewerken: true, verfijnen: false }, true) },
+    { icon: 'utensils', label: t('diner.toevoegen'), onclick: () => aanDinerToevoegen(cur) },
+    { icon: 'print', label: t('recipe.print'), onclick: () => window.print() },
+    safeUrl(cur.recipe.source_url) ? { icon: 'external', label: t('recipe.original'), onclick: () => window.open(cur.recipe.source_url, '_blank', 'noopener,noreferrer') } : null,
+  ]));
+  setTop(shareBtn, kopieBtn, more);
+}
+
+async function bewaarKopie(cur, recipe) {
+  try {
+    const res = await api('POST', 'recipes', { recipe });
+    liveEditor = null;
+    await loadLibrary();
+    renderSidebar();
+    navigate(`/recipe/${res.id}`, true);
+    toast(t('huis.kopieBewaard'), { label: t('recipe.move'), onclick: () => moveDialog(res.id) });
+    return true;
+  } catch (e) {
+    toast(errorText(e.code));
+    return false;
+  }
 }
 
 async function translateCurrent(btn, auto = false) {
@@ -457,9 +494,9 @@ function showLiveEditor(cur) {
   recipeView = null;
   const scroll = $('#content').scrollTop;
   liveEditor = new LiveEditor(cur.recipe, { system: state.system, lang: getLang() });
-  const status = h('span', { class: 'ed-status muted' }, t(cur.id ? 'live.hintSaved' : 'live.hintNew'));
+  const status = h('span', { class: 'ed-status muted' }, cur.van ? t('huis.bewerkKopie', { naam: cur.van.naam }) : t(cur.id ? 'live.hintSaved' : 'live.hintNew'));
   const cancel = h('button', { type: 'button', class: 'btn btn-ghost' }, t('editor.cancel'));
-  const save = h('button', { type: 'button', class: 'btn btn-light' }, h('span', { html: icon('check') }), t(cur.id ? 'editor.save' : 'live.apply'));
+  const save = h('button', { type: 'button', class: 'btn btn-light' }, h('span', { html: icon('check') }), cur.van ? t('huis.bewaarKopie') : t(cur.id ? 'editor.save' : 'live.apply'));
   cancel.addEventListener('click', () => {
     if (liveEditor?.dirty && !window.confirm(t('live.discard'))) return;
     liveEditor = null;
@@ -469,8 +506,13 @@ function showLiveEditor(cur) {
     const recipe = liveEditor.recipe();
     if (!recipe.ingredient_groups.length && !recipe.instruction_groups.length) { toast(t('live.empty')); return; }
     save.disabled = true;
+    if (cur.van && !cur.diner) {
+      // Het recept van de ander blijft zoals het is; jij krijgt een kopie in je eigen recepten
+      if (!(await bewaarKopie(cur, recipe))) save.disabled = false;
+      return;
+    }
     try {
-      if (cur.id) {
+      if (cur.id && !cur.van) {
         const d = await api('PATCH', `recipes/${cur.id}`, { recipe });
         liveEditor = null;
         if (cur.diner) { cur.diner.g.recept = d.recipe; cur.diner.d.vuil = true; }
@@ -507,7 +549,7 @@ async function verfijn(cur) {
   const klaar = async (recipe) => {
     if (state.current !== cur) return;
     const next = { ...cur, recipe: recipe ? { ...recipe, method: cur.recipe.method } : cur.recipe, verfijnen: false };
-    if (recipe && cur.id && state.user) {
+    if (recipe && cur.id && state.user && !cur.van) {
       // Intussen al opgeslagen: dan krijgt de opgeslagen versie ook de verfijnde vertaling.
       try {
         const d = await api('PATCH', `recipes/${cur.id}`, { recipe: next.recipe });
@@ -547,7 +589,7 @@ async function openSaved(id, bewerken = false) {
   try {
     const d = await api('GET', `recipes/${id}`);
     if (bewerken) history.replaceState(null, '', `/recipe/${d.id}`);
-    showRecipe({ recipe: d.recipe, id: d.id, folder_id: d.folder_id, share_token: d.share_token, bewerken });
+    showRecipe({ recipe: d.recipe, id: d.id, folder_id: d.folder_id, share_token: d.share_token, bewerken, van: d.van || null });
   } catch (e) {
     if (e.status === 404) {
       $('#content').replaceChildren(h('div', { class: 'thread' }, h('div', { class: 'assistant-msg' }, h('div', { class: 'assistant-mark', html: LOGO }), h('p', null, t('error.notFoundRecipe')))));
@@ -584,7 +626,7 @@ async function shareCurrent() {
   if (!cur) return;
   try {
     let res;
-    if (cur.id && state.user) {
+    if (cur.id && state.user && !cur.van) {
       res = await api('POST', `recipes/${cur.id}/share`);
       cur.share_token = res.token;
       const lr = state.library.recipes.find((x) => x.id === cur.id);
@@ -592,7 +634,7 @@ async function shareCurrent() {
     } else {
       res = await api('POST', 'share', { recipe: cur.recipe });
     }
-    openShareModal(res.url, cur.id && state.user ? cur.id : null, cur.recipe.title);
+    openShareModal(res.url, cur.id && state.user && !cur.van ? cur.id : null, cur.recipe.title);
   } catch (e) {
     toast(errorText(e.code));
   }
@@ -639,13 +681,46 @@ function viewZoeken() {
   state.current = null;
   recipeView = null;
   markActive();
-  const paneel = zoekPaneel(state.library.recipes, { kies: (r) => navigate(`/recipe/${r.id}`) });
+  const paneel = zoekPaneel(alleRecepten(), { kies: (r) => navigate(`/recipe/${r.id}`) });
   $('#content').className = 'content';
   $('#content').replaceChildren(h('div', { class: 'thread zoek-pagina' }, h('h1', { class: 'page-title' }, t('zoek.title')), paneel));
   placeComposer('none');
   setTop();
   document.title = `${t('zoek.title')} · RecipAI`;
   if (!isMobile()) setTimeout(() => paneel.focusZoek(), 30);
+}
+
+// Eigen recepten en die van je huishouden (om in te zoeken en een gang van een diner te kiezen)
+function alleRecepten() {
+  return [...(state.library?.recipes || []), ...(state.library?.huishouden?.recepten || [])];
+}
+
+function huisCtx() {
+  return { state, api, navigate, toast, openAuth, confirmDialog, renderSidebar, opnieuw: route, herlaad: async () => { await loadLibrary(); renderSidebar(); } };
+}
+
+function viewHuishouden() {
+  if (!state.user) { history.replaceState(null, '', '/'); viewHome(); openAuth('login', { onSuccess: () => navigate('/huishouden', true) }); return; }
+  state.view = 'huishouden';
+  state.current = null;
+  recipeView = null;
+  markActive();
+  $('#content').className = 'content';
+  $('#content').replaceChildren(huishoudenPagina(huisCtx()));
+  placeComposer('none');
+  setTop();
+  document.title = `${t('huis.titel')} · RecipAI`;
+}
+
+function viewDoeMee(token) {
+  state.view = 'huishouden';
+  state.current = null;
+  recipeView = null;
+  $('#content').className = 'content';
+  $('#content').replaceChildren(doeMeePagina(huisCtx(), token));
+  placeComposer('none');
+  if (!state.user) setTop(guestTopButtons()); else setTop();
+  document.title = `${t('huis.titel')} · RecipAI`;
 }
 
 function closeSearch() {
@@ -738,8 +813,10 @@ function renderLibrary() {
   if (state.search != null) {
     const q = state.search.trim().toLowerCase();
     const hits = recipes.filter((r) => !q || r.title.toLowerCase().includes(q));
+    const huis = (state.library.huishouden?.recepten || []).filter((r) => !q || r.title.toLowerCase().includes(q));
     root.replaceChildren(h('div', { class: 'sb-section' },
-      hits.length ? hits.map(recipeItem) : h('p', { class: 'sb-empty' }, t('nav.noResults'))));
+      hits.length || huis.length ? [...hits.map(recipeItem), ...huis.map((r) => h('a', { href: `/recipe/${r.id}`, class: 'sb-recipe sb-huis-recept', 'data-link': '', dataset: { id: r.id } },
+        h('span', { class: 'sb-label' }, r.title), h('span', { class: 'sb-van' }, r.van.naam)))] : h('p', { class: 'sb-empty' }, t('nav.noResults'))));
     return;
   }
 
@@ -802,7 +879,7 @@ function renderLibrary() {
     h('div', { class: 'sb-head' }, h('span', null, t('nav.recipes'))),
     loose.length ? loose.map(recipeItem) : (recipes.length ? null : h('p', { class: 'sb-empty' }, t('nav.empty'))));
   dropTarget(recSec, null);
-  root.replaceChildren(...[dinerSec, folderSec, recSec].filter(Boolean));
+  root.replaceChildren(...[uitnodigingKaarten(huisCtx()), dinerSec, folderSec, recSec, huishoudenSectie(huisCtx())].filter(Boolean));
 }
 
 function newFolderInline(sec) {
@@ -918,6 +995,7 @@ function renderAccount() {
       h('span', { class: 'account-text' }, h('span', { class: 'account-name' }, u.name || u.email), h('span', { class: 'account-mail' }, u.email)));
     btn.addEventListener('click', () => openMenu(btn, [
       { icon: 'settings', label: t('settings.title'), onclick: openSettings },
+      { icon: 'users', label: t('huis.titel'), onclick: () => navigate('/huishouden') },
       { sep: true },
       { icon: 'logout', label: t('auth.logout'), onclick: logout },
     ], { up: true }));
@@ -937,7 +1015,7 @@ function renderAccount() {
 async function logout() {
   await api('POST', 'logout').catch(() => {});
   state.user = null;
-  state.library = { folders: [], recipes: [], diners: [] };
+  state.library = { folders: [], recipes: [], diners: [], huishouden: null, uitnodigingen: [] };
   renderSidebar();
   navigate('/');
 }
@@ -1377,7 +1455,7 @@ function kiesGang(d, cur) {
   const zet = (g) => {
     m.close();
     g.recept = cur.recipe;
-    g.recept_id = cur.id || null;
+    g.recept_id = cur.van ? null : (cur.id || null); // een recept van je huishouden gaat als kopie mee
     g.bron = cur.url || cur.recipe.source_url || '';
     d.vuil = true;
     zetConcept(d);
@@ -1710,6 +1788,10 @@ function openSettings() {
       h('span', { html: icon(isIOS() ? 'share' : 'link') }), t('forward.settingsBtn'))));
 
   if (u) {
+    rows.push(h('div', { class: 'set-block' }, h('p', { class: 'set-label' }, t('huis.titel')),
+      h('p', { class: 'muted small' }, t('huis.instellingTekst')),
+      h('button', { class: 'btn btn-outline', type: 'button', onclick: () => { m.close(); navigate('/huishouden'); } },
+        h('span', { html: icon('users') }), t('huis.beheren'))));
     const name = h('input', { class: 'input', type: 'text', value: u.name || '', maxlength: '60' });
     const saveName = h('button', { class: 'btn btn-outline', onclick: async () => {
       try { const res = await api('PATCH', 'me', { name: name.value }); state.user = res.user; renderAccount(); toast(t('toast.settings')); } catch (e) { toast(errorText(e.code)); }
@@ -1721,7 +1803,7 @@ function openSettings() {
     } }, t('settings.changePassword'));
     const delPw = h('input', { class: 'input', type: 'password', autocomplete: 'current-password', placeholder: t('auth.password') });
     const delBtn = h('button', { class: 'btn btn-danger', onclick: async () => {
-      try { await api('DELETE', 'me', { password: delPw.value }); m.close(); state.user = null; state.library = { folders: [], recipes: [], diners: [] }; renderSidebar(); navigate('/'); } catch (e) { toast(errorText(e.code)); }
+      try { await api('DELETE', 'me', { password: delPw.value }); m.close(); state.user = null; state.library = { folders: [], recipes: [], diners: [], huishouden: null, uitnodigingen: [] }; renderSidebar(); navigate('/'); } catch (e) { toast(errorText(e.code)); }
     } }, t('settings.deleteAccount'));
     rows.push(
       h('div', { class: 'set-block' }, h('p', { class: 'set-label' }, t('settings.account'), h('span', { class: 'muted small' }, ' · ' + u.email)),

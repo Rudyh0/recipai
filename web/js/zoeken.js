@@ -98,7 +98,8 @@ export function zoekPaneel(recepten, { kies, knopTekst, start = {} } = {}) {
         onerror: (e) => { e.target.replaceWith(h('span', { class: 'zoek-foto leeg', html: icon('book') })); } })
         : h('span', { class: 'zoek-foto leeg', html: icon('book') });
       const item = h('button', { type: 'button', class: 'zoek-item', onclick: () => kies?.(r) },
-        beeld, h('span', { class: 'zoek-tekst' }, h('span', { class: 'zoek-titel' }, r.title), h('span', { class: 'muted small' }, metaRegel(r))),
+        beeld, h('span', { class: 'zoek-tekst' }, h('span', { class: 'zoek-titel' }, r.title),
+          h('span', { class: 'muted small' }, [r.van ? t('huis.vanKort', { naam: r.van.naam }) : '', metaRegel(r)].filter(Boolean).join(' · '))),
         knopTekst ? h('span', { class: 'zoek-kies' }, knopTekst) : null);
       return item;
     }));

@@ -502,5 +502,78 @@ class App(unittest.TestCase):
         self.assertEqual(self.fouten, [])
 
 
+    def gebruiker(self, naam):
+        pg = self.pagina(viewport={"width": 1280, "height": 900})
+        pg.goto(self.url + "/")
+        email = f"{naam.lower()}{time.time_ns()}@voorbeeld.nl"
+        self.api(pg, "POST", "register", {"email": email, "password": "geheim123", "name": naam})
+        return pg, email
+
+    def test_huishouden(self):
+        anna, _ = self.gebruiker("Anna")
+        lasagne = self.recept(anna, "Lasagne van Anna", ["250 g lasagnebladen", "500 g gehakt"])
+        ben, ben_mail = self.gebruiker("Ben")
+        self.recept(ben, "Stamppot van Ben", ["1 kg aardappelen"])
+        # Anna nodigt Ben uit op zijn e-mailadres (via het accountmenu)
+        anna.goto(self.url + "/")
+        anna.click(".account-btn")
+        anna.click(".menu-item:has-text('Huishouden')")
+        anna.wait_for_url("**/huishouden")
+        anna.wait_for_selector(".huis-form")
+        anna.fill(".huis-form input[type=email]", ben_mail)
+        anna.click(".huis-form button[type=submit]")
+        anna.wait_for_selector(f".huis-lid:has-text('{ben_mail}')")
+        # Ben ziet de uitnodiging in de zijbalk en doet mee
+        ben.goto(self.url + "/")
+        ben.wait_for_selector(".huis-kaart:has-text('Anna')")
+        ben.click(".huis-kaart button:has-text('Meedoen')")
+        ben.wait_for_selector(".sb-huis-kop")
+        self.assertEqual(ben.locator(".huis-kaart").count(), 0)
+        # Standaard dicht; uitklappen laat de recepten van Anna zien (zijn eigen recept staat erboven)
+        self.assertEqual(ben.locator(".sb-huis-recept").count(), 0)
+        ben.click(".sb-huis-kop")
+        self.assertEqual(ben.locator(".sb-huis-recept").all_inner_texts(), ["Lasagne van Anna\nAnna"])
+        self.assertIn("Stamppot van Ben", ben.locator(".sb-loose").inner_text())
+        ben.click(".sb-huis-recept")
+        ben.wait_for_selector("h1.recipe-title")
+        self.assertIn("Recept van Anna", ben.locator(".huis-van").inner_text())
+        self.assertTrue(ben.locator("#top-actions button:has-text('Bewaar een kopie')").is_visible())
+        # Bewerken mag, en bewaart een kopie bij Ben; het recept van Anna blijft zoals het was
+        ben.click(".tool-edit")
+        ben.wait_for_selector(".live-edit")
+        self.assertIn("kopie", ben.locator(".ed-bar .ed-status").inner_text())
+        ben.locator(".live-edit .ed-num").first.fill("8")
+        ben.click(".ed-bar .btn-light")
+        ben.wait_for_function(f"() => /\\/recipe\\//.test(location.pathname) && !location.pathname.endsWith('/{lasagne}')")
+        ben.wait_for_selector("article.recipe:not(.live-edit)")
+        self.assertEqual(ben.locator(".huis-van").count(), 0)  # nu zijn eigen kopie
+        kopie = ben.url.rsplit("/", 1)[1]
+        self.assertEqual(self.api(ben, "GET", f"recipes/{kopie}")["recipe"]["servings"], 8)
+        self.assertEqual(self.api(anna, "GET", f"recipes/{lasagne}")["recipe"]["servings"], 4)
+        # Zoeken vindt ook de recepten van je huishouden
+        ben.goto(self.url + "/zoeken")
+        ben.fill(".zoek-input", "lasagne")
+        self.assertEqual(sorted(ben.locator(".zoek-item .zoek-titel").all_inner_texts()), ["Lasagne van Anna", "Lasagne van Anna"])
+        self.assertIn("van Anna", ben.locator(".zoek-item").last.inner_text() + ben.locator(".zoek-item").first.inner_text())
+        # Een uitnodigingslink: Kees heeft nog geen account
+        anna.goto(self.url + "/huishouden")
+        anna.click("button:has-text('Maak een uitnodigingslink')")
+        link = anna.locator(".huis-link-veld").input_value()
+        self.assertIn("/huishouden/doe-mee/", link)
+        kees = self.pagina(viewport={"width": 390, "height": 844})
+        kees.goto(link)
+        kees.wait_for_selector("h1:has-text('Uitnodiging voor')")
+        kees.click(".huis-doe-mee button:has-text('Account maken')")
+        kees.fill(".auth-form input[autocomplete=name]", "Kees")
+        kees.fill(".auth-form input[type=email]", f"kees{time.time_ns()}@voorbeeld.nl")
+        kees.fill(".auth-form input[type=password]", "geheim123")
+        kees.click(".auth-form button[type=submit]")
+        kees.click(".huis-doe-mee button:has-text('Meedoen')")
+        kees.wait_for_url("**/huishouden")
+        kees.wait_for_selector(".huis-lid:has-text('Kees')")
+        self.assertEqual(kees.locator(".huis-lid .huis-lid-noem").all_inner_texts(), ["Anna", "Ben", "Kees"])
+        self.assertEqual(self.fouten, [])
+
+
 if __name__ == "__main__":
     unittest.main()

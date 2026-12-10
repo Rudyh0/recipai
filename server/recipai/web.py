@@ -19,6 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from . import VERSION, ai, archief, bestanden, browserhulp, labels, ocr, translate
+from . import db as db_mod
 from .db import DB
 from .extract import extract_from_text, extract_recipe, page_text
 from .fetch import FetchError, fetch_html, normalise_url
@@ -66,6 +67,7 @@ class RateLimiter:
 LIMITS = {
     "login": (10, 600),
     "register": (5, 3600),
+    "uitnodigen": (30, 3600),
     "import": (40, 600),
     "ai": (20, 600),
     "translate": (60, 600),
@@ -197,20 +199,48 @@ def make_handler(app):
             if self.command != "HEAD":
                 self.wfile.write(body)
 
+        def _rauw(self, n):
+            """De inhoud van het verzoek lezen (en onthouden dat dat gebeurd is)."""
+            self._gelezen = True
+            return self.rfile.read(n) if n else b""
+
+        def _afronden(self):
+            """Na het antwoord: inhoud die niemand las (een fout vóór het lezen, of een verzoek dat hem niet nodig
+            had) alsnog weghalen. Anders begint het volgende verzoek over dezelfde verbinding midden in die inhoud."""
+            if self.__dict__.get("_gelezen"):
+                return
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except (TypeError, ValueError):
+                n = 0
+            if n <= 0:
+                return
+            if n > 256 * 1024:
+                self.close_connection = True  # groot (een upload): niet lezen, gewoon de verbinding sluiten
+                return
+            try:
+                self.rfile.read(n)
+            except OSError:
+                self.close_connection = True
+
         def body(self, max_bytes=MAX_BODY):
+            if "_body" in self.__dict__:
+                return self._body
             n = int(self.headers.get("Content-Length") or 0)
             if n > max_bytes:
                 self.close_connection = True
                 raise ApiError(413, "too_large")
-            raw = self.rfile.read(n) if n else b""
+            raw = self._rauw(n)
+            self._body = {}
             if not raw:
-                return {}
+                return self._body
             try:
                 data = json.loads(raw.decode("utf-8"))
             except (ValueError, UnicodeDecodeError) as e:
                 raise ApiError(400, "bad_json") from e
             if not isinstance(data, dict):
                 raise ApiError(400, "bad_json")
+            self._body = data
             return data
 
         def token(self):
@@ -271,8 +301,15 @@ def make_handler(app):
 
         def route(self, method):
             # Met keep-alive handelt dezelfde handler meerdere verzoeken af: niets van een vorig verzoek onthouden.
-            self.__dict__.pop("_user", None)
+            for k in ("_user", "_gelezen", "_body"):
+                self.__dict__.pop(k, None)
             path = urlsplit(self.path).path
+            try:
+                return self._route(method, path)
+            finally:
+                self._afronden()
+
+        def _route(self, method, path):
             try:
                 if path == "/api/ontvang" and method == "POST":
                     # Van een andere site (bladwijzer) of uit de Opdrachten-app (iPhone): bewust zonder CSRF-kopregel.
@@ -417,6 +454,12 @@ def make_handler(app):
                         raise ApiError(404, "not_found")
                     return self.send(200, {"ok": True})
                 raise ApiError(405, "method")
+
+            # Huishouden: elkaars recepten zien
+            if parts[:1] == ["huishouden"]:
+                return self.huishouden_api(method, parts[1:])
+            if parts[:1] == ["uitnodigingen"] and n == 2:
+                return self.mijn_uitnodiging(method, parts[1])
 
             # Mappen
             if key == ("POST", "folders") and n == 1:
@@ -677,7 +720,7 @@ def make_handler(app):
             if n > MAX_PAGINA:
                 self.close_connection = True
                 return terug("/import?fout=too_large")
-            raw = self.rfile.read(n) if n else b""
+            raw = self._rauw(n)
             if formulier:
                 velden = parse_qs(raw.decode("utf-8", "replace"), max_num_fields=5)
                 url, pagina = (velden.get("url") or [""])[0], (velden.get("html") or [""])[0]
@@ -744,7 +787,7 @@ def make_handler(app):
             if n > max_bytes:
                 self.close_connection = True
                 raise ApiError(413, "bestand_te_groot")
-            raw = self.rfile.read(n)
+            raw = self._rauw(n)
             try:
                 msg = BytesParser(policy=HTTP).parsebytes(b"Content-Type: " + ctype.encode("latin-1") + b"\r\nMIME-Version: 1.0\r\n\r\n" + raw)
             except Exception as e:  # noqa: BLE001
@@ -884,7 +927,8 @@ def make_handler(app):
         def recipe(self, method, rid):
             uid = self.need_user()["id"]
             if method == "GET":
-                r = app.db.get_recipe(uid, rid)
+                # Een eigen recept, of een van iemand uit je huishouden (alleen lezen: bewerken maakt een kopie)
+                r = app.db.get_recipe(uid, rid) or app.db.recept_uit_huishouden(uid, rid)
                 if not r:
                     raise ApiError(404, "not_found")
                 return self.send(200, r)
@@ -913,6 +957,135 @@ def make_handler(app):
                 if not app.db.delete_recipe(uid, rid):
                     raise ApiError(404, "not_found")
                 return self.send(200, {"ok": True})
+            raise ApiError(405, "method")
+
+        # ------------------------------------------------------------ huishouden
+
+        @staticmethod
+        def huishouden_naam(v):
+            naam = re.sub(r"\s+", " ", str(v or "")).strip()[:60]
+            if not naam:
+                raise ApiError(400, "name_required")
+            return naam
+
+        def mijn_huishouden(self, u):
+            """Het huishouden van u; maakt er een als je er nog geen hebt (bij de eerste uitnodiging)."""
+            hid = app.db.huishouden_id(u["id"])
+            if not hid:
+                naam = (u["name"] or "").strip() or u["email"].split("@")[0]
+                hid = app.db.maak_huishouden(u["id"], f"Huishouden van {naam}"[:60] if u["lang"] != "en" else f"{naam}'s household"[:60])
+            return hid
+
+        def huishouden_stand(self, uid):
+            return {"huishouden": app.db.huishouden(uid), "uitnodigingen": app.db.uitnodigingen_voor(uid)}
+
+        def link_url(self, token):
+            return f"{self.base_url()}/huishouden/doe-mee/{token}"
+
+        def huishouden_api(self, method, rest):
+            # Een uitnodigingslink bekijken mag zonder account (je ziet alleen de naam en wie je uitnodigt)
+            if rest[:1] == ["doe-mee"] and len(rest) == 2:
+                info = app.db.link_uitnodiging(rest[1]) if re.fullmatch(r"[A-Za-z0-9_\-]{10,40}", rest[1]) else None
+                if not info:
+                    raise ApiError(404, "uitnodiging_verlopen")
+                if method == "GET":
+                    u = self.user()
+                    mijn = app.db.huishouden_id(u["id"]) if u else None
+                    return self.send(200, {"naam": info["naam"], "van": info["van"], "leden": info["leden"],
+                                           "al_lid": mijn == info["huishouden_id"],
+                                           "ander_huishouden": bool(mijn) and mijn != info["huishouden_id"]})
+                if method == "POST":
+                    uid = self.need_user()["id"]
+                    return self.doe_mee(uid, info["huishouden_id"])
+                raise ApiError(405, "method")
+            u = self.need_user()
+            uid = u["id"]
+            if not rest:
+                if method == "GET":
+                    return self.send(200, self.huishouden_stand(uid))
+                if method == "PATCH":
+                    hh = app.db.huishouden(uid)
+                    if not hh:
+                        raise ApiError(404, "not_found")
+                    if not hh["ik_eigenaar"]:
+                        raise ApiError(403, "alleen_eigenaar")
+                    app.db.hernoem_huishouden(hh["id"], self.huishouden_naam(self.body().get("naam")))
+                    return self.send(200, self.huishouden_stand(uid))
+                raise ApiError(405, "method")
+            if rest == ["uitnodigingen"] and method == "POST":
+                self.limit("uitnodigen")
+                email = str(self.body().get("email") or "").strip()
+                if not EMAIL_RE.match(email):
+                    raise ApiError(400, "email_invalid")
+                if email.lower() == u["email"].lower():
+                    raise ApiError(400, "zelf_uitnodigen")
+                ander = app.db.user_by_email(email)
+                if not ander:
+                    # Geen account met dit adres: dan een link sturen (daarmee kan diegene eerst een account maken)
+                    raise ApiError(404, "geen_account")
+                hid = self.mijn_huishouden(u)
+                if app.db.huishouden_id(ander["id"]) == hid:
+                    raise ApiError(400, "al_lid")
+                if app.db.aantal_leden(hid) >= db_mod.MAX_LEDEN:
+                    raise ApiError(400, "huishouden_vol")
+                try:
+                    app.db.nodig_uit(hid, uid, ander["email"])
+                except ValueError as e:
+                    raise ApiError(400, str(e)) from e
+                return self.send(200, self.huishouden_stand(uid))
+            if rest[:1] == ["uitnodigingen"] and len(rest) == 2 and method == "DELETE":
+                hid = app.db.huishouden_id(uid)
+                if not hid or not app.db.trek_uitnodiging_in(hid, rest[1]):
+                    raise ApiError(404, "not_found")
+                return self.send(200, self.huishouden_stand(uid))
+            if rest == ["link"]:
+                if method == "POST":
+                    self.limit("uitnodigen")
+                    hid = self.mijn_huishouden(u)
+                    token, verloopt = app.db.maak_link(hid, uid)
+                    return self.send(200, {**self.huishouden_stand(uid), "url": self.link_url(token), "verloopt": verloopt})
+                if method == "DELETE":
+                    hid = app.db.huishouden_id(uid)
+                    if hid:
+                        app.db.trek_link_in(hid)
+                    return self.send(200, self.huishouden_stand(uid))
+                raise ApiError(405, "method")
+            if rest[:1] == ["leden"] and len(rest) == 2 and method == "DELETE":
+                if rest[1] in ("ik", str(uid)):
+                    app.db.verlaat_huishouden(uid)
+                    return self.send(200, self.huishouden_stand(uid))
+                hh = app.db.huishouden(uid)
+                if not hh or not any(str(lid["id"]) == rest[1] for lid in hh["leden"]):
+                    raise ApiError(404, "not_found")
+                if not hh["ik_eigenaar"]:
+                    raise ApiError(403, "alleen_eigenaar")
+                app.db.verlaat_huishouden(int(rest[1]))
+                return self.send(200, self.huishouden_stand(uid))
+            raise ApiError(404, "not_found")
+
+        def doe_mee(self, uid, hid):
+            """Lid worden. Zit je al in een ander huishouden, dan moet je dat bevestigen (overstappen)."""
+            mijn = app.db.huishouden_id(uid)
+            if mijn and mijn != hid and not self.body().get("overstappen"):
+                raise ApiError(409, "al_in_huishouden")
+            try:
+                app.db.word_lid(uid, hid)
+            except ValueError as e:
+                raise ApiError(404 if str(e) == "not_found" else 400, str(e)) from e
+            return self.send(200, self.huishouden_stand(uid))
+
+        def mijn_uitnodiging(self, method, iid):
+            """Een uitnodiging die voor jou klaarstaat: accepteren (POST) of afslaan (DELETE)."""
+            uid = self.need_user()["id"]
+            if method == "POST":
+                u = app.db.uitnodiging_voor(uid, iid)
+                if not u:
+                    raise ApiError(404, "uitnodiging_verlopen")
+                return self.doe_mee(uid, u["huishouden_id"])
+            if method == "DELETE":
+                if not app.db.weiger_uitnodiging(uid, iid):
+                    raise ApiError(404, "not_found")
+                return self.send(200, self.huishouden_stand(uid))
             raise ApiError(405, "method")
 
         # ------------------------------------------------------------ deelpagina

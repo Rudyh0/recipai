@@ -67,6 +67,28 @@ CREATE TABLE IF NOT EXISTS diners (
     updated  INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS diners_user ON diners(user_id, updated);
+CREATE TABLE IF NOT EXISTS huishoudens (
+    id       TEXT PRIMARY KEY,
+    naam     TEXT NOT NULL,
+    eigenaar INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created  INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS huishouden_leden (
+    user_id       INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    huishouden_id TEXT NOT NULL REFERENCES huishoudens(id) ON DELETE CASCADE,
+    sinds         INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS huishouden_leden_hh ON huishouden_leden(huishouden_id);
+CREATE TABLE IF NOT EXISTS uitnodigingen (
+    id            TEXT PRIMARY KEY,
+    huishouden_id TEXT NOT NULL REFERENCES huishoudens(id) ON DELETE CASCADE,
+    van           INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    email         TEXT COLLATE NOCASE,
+    token         TEXT UNIQUE,
+    created       INTEGER NOT NULL,
+    verloopt      INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS uitnodigingen_email ON uitnodigingen(email);
 CREATE TABLE IF NOT EXISTS import_cache (
     url     TEXT PRIMARY KEY,
     data    TEXT NOT NULL,
@@ -75,6 +97,9 @@ CREATE TABLE IF NOT EXISTS import_cache (
 """
 
 SESSION_DAYS = 90
+UITNODIGING_DAGEN = 30   # een uitnodiging op e-mailadres
+LINK_DAGEN = 7           # een uitnodigingslink (iedereen met de link kan meedoen, dus korter)
+MAX_LEDEN = 20
 CACHE_SECONDS = 6 * 3600
 
 
@@ -172,6 +197,7 @@ class DB:
             c.execute("DELETE FROM sessions WHERE user_id = ?", (uid,))
 
     def delete_user(self, uid):
+        self.verlaat_huishouden(uid)  # een ander lid wordt eigenaar; de anderen houden hun huishouden
         with self.connect() as c:
             c.execute("DELETE FROM users WHERE id = ?", (uid,))
 
@@ -271,7 +297,10 @@ class DB:
                 recipes.append(r)
             if bijwerken:
                 c.executemany("UPDATE recipes SET data = ? WHERE id = ?", bijwerken)
-        return {"folders": self.folders(uid), "recipes": recipes, "diners": self.diners(uid)}
+        hh = self.huishouden(uid)
+        return {"folders": self.folders(uid), "recipes": recipes, "diners": self.diners(uid),
+                "huishouden": {**hh, "recepten": self.huishouden_recepten(uid)} if hh else None,
+                "uitnodigingen": self.uitnodigingen_voor(uid)}
 
     # --------------------------------------------------------------- diners
 
@@ -440,6 +469,196 @@ class DB:
             c.execute("DELETE FROM translations WHERE created < ?", (now() - 90 * 86400,))
 
     # --------------------------------------------------------------- back-up
+
+    # --------------------------------------------------------------- huishouden: elkaars recepten zien
+
+    @staticmethod
+    def _naam(row):
+        """Hoe een lid heet: de naam, of anders het stuk voor de @ van het e-mailadres."""
+        return (row["name"] or "").strip() or row["email"].split("@")[0]
+
+    def huishouden_id(self, uid, c=None):
+        if c is None:
+            with self.connect() as c2:
+                return self.huishouden_id(uid, c2)
+        row = c.execute("SELECT huishouden_id FROM huishouden_leden WHERE user_id = ?", (uid,)).fetchone()
+        return row[0] if row else None
+
+    def huishouden(self, uid):
+        """Mijn huishouden: naam, leden, openstaande uitnodigingen en de link (of None)."""
+        t = now()
+        with self.connect() as c:
+            hid = self.huishouden_id(uid, c)
+            if not hid:
+                return None
+            hh = c.execute("SELECT * FROM huishoudens WHERE id = ?", (hid,)).fetchone()
+            leden = [{"id": r["id"], "naam": self._naam(r), "email": r["email"], "ik": r["id"] == uid,
+                      "eigenaar": r["id"] == hh["eigenaar"], "sinds": r["sinds"]}
+                     for r in c.execute("SELECT u.id, u.name, u.email, l.sinds FROM huishouden_leden l JOIN users u ON u.id = l.user_id "
+                                        "WHERE l.huishouden_id = ? ORDER BY l.sinds, u.id", (hid,))]
+            open_ = [{"id": r["id"], "email": r["email"], "created": r["created"], "verloopt": r["verloopt"]}
+                     for r in c.execute("SELECT * FROM uitnodigingen WHERE huishouden_id = ? AND email IS NOT NULL AND verloopt > ? "
+                                        "ORDER BY created DESC", (hid, t))]
+            link = c.execute("SELECT token, verloopt FROM uitnodigingen WHERE huishouden_id = ? AND token IS NOT NULL AND verloopt > ?",
+                             (hid, t)).fetchone()
+        return {"id": hid, "naam": hh["naam"], "ik_eigenaar": hh["eigenaar"] == uid, "leden": leden, "uitnodigingen": open_,
+                "link": {"token": link["token"], "verloopt": link["verloopt"]} if link else None}
+
+    def maak_huishouden(self, uid, naam):
+        hid = new_id(8)
+        t = now()
+        with self.connect() as c:
+            if self.huishouden_id(uid, c):
+                raise ValueError("al_in_huishouden")
+            c.execute("INSERT INTO huishoudens(id, naam, eigenaar, created) VALUES (?,?,?,?)", (hid, naam, uid, t))
+            c.execute("INSERT INTO huishouden_leden(user_id, huishouden_id, sinds) VALUES (?,?,?)", (uid, hid, t))
+        return hid
+
+    def hernoem_huishouden(self, hid, naam):
+        with self.connect() as c:
+            c.execute("UPDATE huishoudens SET naam = ? WHERE id = ?", (naam, hid))
+
+    def aantal_leden(self, hid):
+        with self.connect() as c:
+            return c.execute("SELECT COUNT(*) FROM huishouden_leden WHERE huishouden_id = ?", (hid,)).fetchone()[0]
+
+    def nodig_uit(self, hid, van, email):
+        """Een uitnodiging op e-mailadres (die staat klaar in de app van wie dat account heeft)."""
+        t = now()
+        iid = new_id(8)
+        with self.connect() as c:
+            c.execute("DELETE FROM uitnodigingen WHERE huishouden_id = ? AND email = ?", (hid, email))
+            if c.execute("SELECT COUNT(*) FROM uitnodigingen WHERE huishouden_id = ? AND email IS NOT NULL AND verloopt > ?",
+                         (hid, t)).fetchone()[0] >= 30:
+                raise ValueError("te_veel_uitnodigingen")
+            c.execute("INSERT INTO uitnodigingen(id, huishouden_id, van, email, created, verloopt) VALUES (?,?,?,?,?,?)",
+                      (iid, hid, van, email, t, t + UITNODIGING_DAGEN * 86400))
+        return iid
+
+    def maak_link(self, hid, van):
+        """Een nieuwe uitnodigingslink; een oude link werkt daarna niet meer."""
+        token = secrets.token_urlsafe(18)
+        t = now()
+        with self.connect() as c:
+            c.execute("DELETE FROM uitnodigingen WHERE huishouden_id = ? AND token IS NOT NULL", (hid,))
+            c.execute("INSERT INTO uitnodigingen(id, huishouden_id, van, token, created, verloopt) VALUES (?,?,?,?,?,?)",
+                      (new_id(8), hid, van, token, t, t + LINK_DAGEN * 86400))
+        return token, t + LINK_DAGEN * 86400
+
+    def trek_link_in(self, hid):
+        with self.connect() as c:
+            c.execute("DELETE FROM uitnodigingen WHERE huishouden_id = ? AND token IS NOT NULL", (hid,))
+
+    def trek_uitnodiging_in(self, hid, iid):
+        with self.connect() as c:
+            return c.execute("DELETE FROM uitnodigingen WHERE id = ? AND huishouden_id = ? AND email IS NOT NULL",
+                             (iid, hid)).rowcount > 0
+
+    def uitnodigingen_voor(self, uid):
+        """Uitnodigingen die voor mij klaarstaan (op mijn e-mailadres), behalve voor het huishouden waar ik al in zit."""
+        t = now()
+        with self.connect() as c:
+            u = c.execute("SELECT email FROM users WHERE id = ?", (uid,)).fetchone()
+            if not u:
+                return []
+            mijn = self.huishouden_id(uid, c)
+            return [{"id": r["id"], "huishouden": r["naam"], "van": self._naam(r), "verloopt": r["verloopt"]}
+                    for r in c.execute(
+                        "SELECT i.id, i.verloopt, h.id AS hid, h.naam, u.name, u.email FROM uitnodigingen i "
+                        "JOIN huishoudens h ON h.id = i.huishouden_id JOIN users u ON u.id = i.van "
+                        "WHERE i.email = ? AND i.verloopt > ? ORDER BY i.created DESC", (u["email"], t))
+                    if r["hid"] != mijn]
+
+    def uitnodiging_voor(self, uid, iid):
+        """Een uitnodiging op mijn e-mailadres: {"huishouden_id", "naam"} of None."""
+        with self.connect() as c:
+            r = c.execute("SELECT i.huishouden_id, h.naam FROM uitnodigingen i JOIN huishoudens h ON h.id = i.huishouden_id "
+                          "JOIN users u ON u.email = i.email WHERE i.id = ? AND u.id = ? AND i.verloopt > ?", (iid, uid, now())).fetchone()
+        return dict(r) if r else None
+
+    def weiger_uitnodiging(self, uid, iid):
+        with self.connect() as c:
+            return c.execute("DELETE FROM uitnodigingen WHERE id = ? AND email = (SELECT email FROM users WHERE id = ?)",
+                             (iid, uid)).rowcount > 0
+
+    def link_uitnodiging(self, token):
+        """Wat een uitnodigingslink is: {"huishouden_id", "naam", "van", "leden", "verloopt"} of None (onbekend of verlopen)."""
+        with self.connect() as c:
+            r = c.execute("SELECT i.huishouden_id, i.verloopt, h.naam, u.name, u.email FROM uitnodigingen i "
+                          "JOIN huishoudens h ON h.id = i.huishouden_id JOIN users u ON u.id = i.van "
+                          "WHERE i.token = ? AND i.verloopt > ?", (token, now())).fetchone()
+            if not r:
+                return None
+            leden = c.execute("SELECT COUNT(*) FROM huishouden_leden WHERE huishouden_id = ?", (r["huishouden_id"],)).fetchone()[0]
+        return {"huishouden_id": r["huishouden_id"], "naam": r["naam"], "van": self._naam(r), "leden": leden, "verloopt": r["verloopt"]}
+
+    def word_lid(self, uid, hid):
+        """Lid worden (een eventueel ander huishouden verlaat je dan). Uitnodigingen voor mij voor dit huishouden vervallen."""
+        if self.huishouden_id(uid) not in (None, hid):
+            self.verlaat_huishouden(uid)
+        with self.connect() as c:
+            if not c.execute("SELECT 1 FROM huishoudens WHERE id = ?", (hid,)).fetchone():
+                raise ValueError("not_found")
+            if c.execute("SELECT 1 FROM huishouden_leden WHERE user_id = ? AND huishouden_id = ?", (uid, hid)).fetchone():
+                return
+            if c.execute("SELECT COUNT(*) FROM huishouden_leden WHERE huishouden_id = ?", (hid,)).fetchone()[0] >= MAX_LEDEN:
+                raise ValueError("huishouden_vol")
+            c.execute("INSERT INTO huishouden_leden(user_id, huishouden_id, sinds) VALUES (?,?,?)", (uid, hid, now()))
+            c.execute("DELETE FROM uitnodigingen WHERE huishouden_id = ? AND email = (SELECT email FROM users WHERE id = ?)", (hid, uid))
+
+    def verlaat_huishouden(self, uid):
+        """Uit het huishouden stappen. Was je de eigenaar, dan wordt het langst zittende lid eigenaar; was je de laatste,
+        dan verdwijnt het huishouden (met zijn uitnodigingen)."""
+        with self.connect() as c:
+            hid = self.huishouden_id(uid, c)
+            if not hid:
+                return
+            c.execute("DELETE FROM huishouden_leden WHERE user_id = ?", (uid,))
+            over = c.execute("SELECT user_id FROM huishouden_leden WHERE huishouden_id = ? ORDER BY sinds, user_id LIMIT 1", (hid,)).fetchone()
+            if not over:
+                c.execute("DELETE FROM huishoudens WHERE id = ?", (hid,))
+            else:
+                c.execute("UPDATE huishoudens SET eigenaar = ? WHERE id = ? AND eigenaar = ?", (over[0], hid, uid))
+                c.execute("UPDATE uitnodigingen SET van = ? WHERE huishouden_id = ? AND van = ?", (over[0], hid, uid))
+
+    def huishouden_recepten(self, uid):
+        """De recepten van de andere leden van mijn huishouden (kort, zoals in de bibliotheek), met van wie ze zijn."""
+        from . import labels
+        with self.connect() as c:
+            hid = self.huishouden_id(uid, c)
+            if not hid:
+                return []
+            uit = []
+            for row in c.execute(
+                    "SELECT r.id, r.title, r.image, r.source_url, r.created, r.updated, r.data, u.id AS van_id, u.name, u.email "
+                    "FROM recipes r JOIN huishouden_leden l ON l.user_id = r.user_id JOIN users u ON u.id = r.user_id "
+                    "WHERE l.huishouden_id = ? AND r.user_id != ? ORDER BY r.updated DESC LIMIT 5000", (hid, uid)):
+                r = dict(row)
+                try:
+                    data = json.loads(r.pop("data"))
+                except ValueError:
+                    data = {}
+                r["van"] = {"id": r.pop("van_id"), "naam": self._naam(row)}
+                r.pop("name")
+                r.pop("email")
+                r["tijd"] = labels.tijd(data)
+                r["labels"] = {k: v for k, v in (data.get("labels") or {}).items() if k != "handmatig"}
+                r["zoek"] = labels.zoektekst(data)
+                r["porties"] = data.get("servings")
+                uit.append(r)
+        return uit
+
+    def recept_uit_huishouden(self, uid, rid):
+        """Een recept van een ander lid van mijn huishouden (alleen om te lezen), of None."""
+        with self.connect() as c:
+            row = c.execute(
+                "SELECT r.id, r.data, r.created, r.updated, u.id AS van_id, u.name, u.email FROM recipes r "
+                "JOIN huishouden_leden l ON l.user_id = r.user_id JOIN huishouden_leden ik ON ik.huishouden_id = l.huishouden_id "
+                "JOIN users u ON u.id = r.user_id WHERE r.id = ? AND ik.user_id = ? AND r.user_id != ?", (rid, uid, uid)).fetchone()
+        if not row:
+            return None
+        return {"id": row["id"], "recipe": json.loads(row["data"]), "created": row["created"], "updated": row["updated"],
+                "van": {"id": row["van_id"], "naam": self._naam(row)}, "alleen_lezen": True}
 
     def backup(self, target):
         src = self._raw()
