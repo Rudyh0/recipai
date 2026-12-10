@@ -74,6 +74,7 @@ LIMITS = {
     "browser": (30, 600),
     "share": (30, 3600),
     "bestand": (30, 600),
+    "dobbelsteen": (90, 600),
 }
 MAX_UPLOAD = 40 * 1024 * 1024
 # Dezelfde Content-Security-Policy als nginx (install.sh) meestuurt; hier alleen voor de pagina's die deze server
@@ -458,6 +459,8 @@ def make_handler(app):
             # Huishouden: elkaars recepten zien
             if parts[:1] == ["huishouden"]:
                 return self.huishouden_api(method, parts[1:])
+            if key == ("GET", "dobbelsteen") and n == 1:
+                return self.dobbelsteen()
             if parts[:1] == ["uitnodigingen"] and n == 2:
                 return self.mijn_uitnodiging(method, parts[1])
 
@@ -490,7 +493,23 @@ def make_handler(app):
 
         @staticmethod
         def user_json(u):
-            return {"id": u["id"], "email": u["email"], "name": u["name"], "lang": u["lang"], "units": u["units"], "theme": u["theme"]}
+            return {"id": u["id"], "email": u["email"], "name": u["name"], "lang": u["lang"], "units": u["units"], "theme": u["theme"],
+                    "dobbelsteen": app.db.dobbelsteen_doet_mee(u["id"])}
+
+        def dobbelsteen(self):
+            """Een willekeurig gerecht (?soort=voorgerecht|hoofdgerecht|nagerecht|snack|bakken), ook van anderen,
+            zonder te zeggen van wie. ?niet=sleutel,sleutel: wat je net zag, liever niet meteen weer."""
+            from . import labels
+            u = self.need_user()
+            if not app.limiter.check(f"dobbelsteen:{u['id']}", *LIMITS["dobbelsteen"]):
+                raise ApiError(429, "rate_limited")
+            q = parse_qs(urlsplit(self.path).query)
+            keuze = (q.get("soort") or [""])[0]
+            if keuze not in labels.DOBBELSTEEN:
+                raise ApiError(400, "soort_onbekend")
+            niet = [x for x in (q.get("niet") or [""])[0].split(",") if re.fullmatch(r"[0-9a-f]{12}", x)][-40:]
+            # Nog niets van deze soort: gewoon een antwoord (geen fout), de app laat dan de andere soorten zien
+            return self.send(200, app.db.dobbelsteen(u["id"], keuze, niet) or {"leeg": True})
 
         @staticmethod
         def folder_name(v):
@@ -547,6 +566,8 @@ def make_handler(app):
                 f["units"] = b["units"]
             if b.get("theme") in ("system", "dark", "light"):
                 f["theme"] = b["theme"]
+            if isinstance(b.get("dobbelsteen"), bool):
+                app.db.zet_dobbelsteen(u["id"], b["dobbelsteen"])
             app.db.update_user(u["id"], **f)
             return self.send(200, {"user": self.user_json(app.db.user_by_id(u["id"]))})
 

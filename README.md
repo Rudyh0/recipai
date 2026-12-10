@@ -13,6 +13,7 @@ Plak de link van een recept en krijg alleen het recept. Geen lange inleiding, ge
 - **Foto's van een kookboek, PDF's en Word-bestanden** worden een recept. Maak een foto van een bladzijde (of een paar), of kies een PDF, `.docx`, `.doc`, `.odt`, `.rtf` of tekstbestand. RecipAI zet de bladzijde recht, leest de tekst (OCR, op je eigen server), herkent titel, porties, tijden, ingrediënten en stappen, ook in twee kolommen. Breuktekens (½ ¼ ¾ ⅓) worden apart nagekeken, omdat OCR zich daar het vaakst vergist. Daarna zie je het recept naast de foto, met elke regel waar RecipAI twijfelde geel gemarkeerd. Zie [Foto's, PDF's en Word](#fotos-pdfs-en-word).
 - **Dinermodus**: met de schakelaar boven de invoerbalk plan je een heel diner. Voorgerecht, hoofdgerecht, nagerecht en gangen die je zelf toevoegt, elk met een link, tekst, een foto of bestand, of een recept uit je eigen receptenboek. Voor het aantal personen dat je opgeeft. Met één **slimme boodschappenlijst** voor het hele diner: hetzelfde ingrediënt uit verschillende recepten wordt één regel, ook als het net anders heet ("2 teentjes knoflook", "3 knoflookteentjes" en "1 clove garlic" zijn samen 6 teentjes knoflook). Hoeveelheden tellen op, per afdeling van de winkel, met afvinken, kopiëren en delen. Met een account blijft het diner bewaard.
 - **Huishouden**: nodig je huisgenoten uit (op e-mailadres van hun account, of met een link die je deelt via WhatsApp, mail of waar je maar wilt; daarmee kan iemand ook eerst een account maken). In de zijbalk staan dan onder je eigen recepten de uitklapbare **Recepten van je huishouden**, en ze doen mee bij het zoeken en bij het plannen van een diner. Een recept van een ander kun je bewerken: dat bewaart een kopie in je eigen recepten, het origineel blijft zoals het was. Je zit in één huishouden tegelijk; wie het beheert kan leden verwijderen, en iedereen kan eruit stappen.
+- **Dobbelsteen**: naast de verzendknop. Kies voorgerecht, hoofdgerecht, nagerecht, snack of bakken, en RecipAI pakt een willekeurig gerecht uit je eigen recepten en die van anderen op je server. Van een ander zie je niet van wie het is (ook de notities blijven weg); bewaren of bewerken zet een kopie in je eigen receptenboek. Hetzelfde gerecht bij meer mensen telt één keer, en wat je net zag komt pas terug als je alles gehad hebt. Wil je niet dat anderen jouw recepten zo tegenkomen, zet het dan uit bij Instellingen.
 - **Zoeken in je receptenboek** op naam, ingrediënt, bereidingstijd, gang (voorgerecht, hoofdgerecht, ...), soort (pasta, pizza, soep, curry, ...), keuken (Italiaans, Spaans, Grieks, ...) en dieet. De labels bedenkt RecipAI zelf; in de editor pas je ze aan.
 - Geen link? Plak de tekst van een recept.
 - Optioneel: **AI-hulp** voor de zeldzame pagina's zonder herkenbaar recept (Claude, OpenAI of een eigen model via Ollama). Standaard uit; RecipAI heeft het niet nodig.
@@ -123,6 +124,7 @@ web/                 de website (geen build-stap: gewone HTML, CSS en JavaScript
   js/diner.js        de dinermodus: gangen, personen, bewaren
   js/aanwijzen.js    zelf op de foto aanwijzen waar titel, ingrediënten en bereiding staan
   js/huishouden.js   huishouden: uitnodigen (e-mail of link), leden, elkaars recepten in de zijbalk
+  js/dobbelsteen.js  dobbelsteen: een willekeurig gerecht van een soort, van jezelf of (zonder naam) van een ander
   js/duur.js         tijden invullen in uren en minuten
   js/boodschappen.js de slimme boodschappenlijst (zelfde ingrediënten samen, hoeveelheden optellen, afdelingen)
   js/zoeken.js       zoeken in je receptenboek (tijd, gang, soort, keuken, dieet)
@@ -183,7 +185,7 @@ Tests:
 
 ```bash
 node --test tests/units.test.mjs tests/boodschappen.test.mjs tests/duur.test.mjs tests/aanwijzen.test.mjs tests/begroeting.test.mjs   # maten, boodschappenlijst en tijden
-cd server && python3 -m unittest tests/test_extract.py tests/test_vertaler.py tests/test_taalmodel.py tests/test_browserhulp.py tests/test_doorsturen.py tests/test_diners.py tests/test_huishouden.py tests/test_bestanden.py tests/test_installer.py
+cd server && python3 -m unittest tests/test_extract.py tests/test_vertaler.py tests/test_taalmodel.py tests/test_browserhulp.py tests/test_doorsturen.py tests/test_diners.py tests/test_huishouden.py tests/test_dobbelsteen.py tests/test_bestanden.py tests/test_installer.py
 # foto's lezen (OCR):
 python3 -m pip install -r requirements-lezen.txt && RECIPAI_OCR_VERPLICHT=1 python3 -m unittest tests/test_bestanden.py
 # de app in een echte browser (Playwright + Chromium): verfijnde vertaling, live editor, doorsturen, het archief,

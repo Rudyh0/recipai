@@ -11,6 +11,7 @@ import { duurVeld, totaleTijd } from './duur.js';
 import { aanwijzen, samenvoegen, markeringen } from './aanwijzen.js';
 import { begroeting } from './begroeting.js';
 import { huishoudenSectie, uitnodigingKaarten, huishoudenPagina, doeMeePagina } from './huishouden.js';
+import { SOORTEN as DOBBEL_SOORTEN, ICOON as DOBBEL_ICOON, dobbelsteenKnop, dobbelBalk, rolt, leeg as dobbelLeeg, onthoud, vraagPad } from './dobbelsteen.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 
@@ -112,8 +113,11 @@ function buildShell() {
     { icon: 'file', label: t('bestand.document'), onclick: () => kiesBestanden('.pdf,.docx,.doc,.odt,.rtf,.txt,.md,.html,.htm,application/pdf') },
     { icon: 'paste', label: t('home.paste'), onclick: openPaste },
   ], { up: composer.classList.contains('docked') }));
+  const dobbel = dobbelsteenKnop({
+    state, openAuth, openMenu, gooi: (soort) => navigate(`/dobbelsteen/${soort}`), omhoog: () => composer.classList.contains('docked'),
+  });
   composer = h('form', { class: 'composer', onsubmit: (e) => { e.preventDefault(); submitComposer(); } },
-    plus, composerInput, composerSwitch, send);
+    plus, composerInput, composerSwitch, dobbel, send);
   composerInput.addEventListener('input', () => composer.classList.toggle('has-text', !!composerInput.value.trim()));
 
   const collapsed = localStorage.getItem('recipai.sidebar') === 'closed';
@@ -192,6 +196,7 @@ function route() {
   if (path === '/zoeken') return viewZoeken();
   if (path === '/huishouden') return viewHuishouden();
   if ((m = path.match(/^\/huishouden\/doe-mee\/([A-Za-z0-9_-]{4,64})$/))) return viewDoeMee(m[1]);
+  if ((m = path.match(/^\/dobbelsteen\/([a-z]+)$/)) && DOBBEL_SOORTEN.includes(m[1])) return viewDobbelsteen(m[1]);
   if (path === '/diner') return viewDiner(null, q.get('gang'));
   if ((m = path.match(/^\/diner\/([A-Za-z0-9]+)$/))) return viewDiner(m[1], q.get('gang'));
   if ((m = path.match(/^\/recipe\/([A-Za-z0-9]+)$/))) return openSaved(m[1]);
@@ -250,6 +255,42 @@ function viewHome() {
   setTop(guestTopButtons());
   document.title = 'RecipAI';
   if (!isMobile()) setTimeout(() => composerInput.focus(), 30);
+}
+
+// ============================================================================ dobbelsteen
+
+// Een willekeurig gerecht van deze soort: uit je eigen recepten, of (zonder naam) van iemand anders op deze server.
+let dobbelVolgnummer = 0;
+async function viewDobbelsteen(soort) {
+  if (!state.user) {
+    history.replaceState(null, '', '/');
+    viewHome();
+    openAuth('login', { reason: t('dobbel.login'), onSuccess: () => navigate(`/dobbelsteen/${soort}`, true) });
+    return;
+  }
+  const nr = ++dobbelVolgnummer;
+  state.view = 'loading';
+  state.current = null;
+  recipeView = null;
+  markActive();
+  setTop();
+  document.title = `${t(`dobbel.${soort}`)} · RecipAI`;
+  $('#content').className = 'content';
+  $('#content').replaceChildren(h('div', { class: 'thread' }, rolt()));
+  placeComposer('none');
+  try {
+    const d = await api('GET', vraagPad(soort));
+    if (nr !== dobbelVolgnummer || !location.pathname.startsWith('/dobbelsteen/')) return;
+    if (d.leeg) {
+      $('#content').replaceChildren(h('div', { class: 'thread' }, dobbelLeeg(soort, (s) => navigate(`/dobbelsteen/${s}`, true))));
+      placeComposer('dock');
+      return;
+    }
+    onthoud(soort, d.sleutel);
+    showRecipe({ recipe: d.recept, id: d.id || null, dobbel: { soort, eigen: !!d.id } });
+  } catch (e) {
+    if (nr === dobbelVolgnummer) viewError(e, null);
+  }
 }
 
 // ============================================================================ recept uitlezen
@@ -376,6 +417,7 @@ function showRecipe(cur, keepScroll = false) {
   const scroll = $('#content').scrollTop;
   recipeView = new RecipeView(r, {
     system: state.system, lang: getLang(), onSystem: (s) => changeSystem(s), extraTools: extra, verfijnen: !!cur.verfijnen, servings: cur.servings,
+    vanAnder: !!cur.van || (!!cur.dobbel && !cur.dobbel.eigen && !cur.id),
     onShowOriginal: cur.original ? () => showRecipe({ ...cur, recipe: cur.original, original: null, noAuto: true }, true) : null,
   });
   const thread = h('div', { class: 'thread recipe-thread' });
@@ -388,6 +430,14 @@ function showRecipe(cur, keepScroll = false) {
   if (cur.van) {
     thread.append(h('div', { class: 'huis-van no-print' }, h('span', { html: icon('users') }),
       h('span', null, t('huis.receptVan', { naam: cur.van.naam })), h('span', { class: 'muted' }, ` · ${t('huis.bewerkUitleg')}`)));
+  }
+  if (cur.dobbel) {
+    thread.append(dobbelBalk(cur, {
+      opnieuw: () => navigate(`/dobbelsteen/${cur.dobbel.soort}`, true),
+      kies: (anker) => openMenu(anker, [{ kop: t('dobbel.kop') }, ...DOBBEL_SOORTEN.map((s) => ({
+        icon: DOBBEL_ICOON[s], label: t(`dobbel.${s}`), onclick: () => navigate(`/dobbelsteen/${s}`, true),
+      }))]),
+    }));
   }
   thread.append(recipeView.el);
   $('#content').className = 'content';
@@ -494,9 +544,12 @@ function showLiveEditor(cur) {
   recipeView = null;
   const scroll = $('#content').scrollTop;
   liveEditor = new LiveEditor(cur.recipe, { system: state.system, lang: getLang() });
-  const status = h('span', { class: 'ed-status muted' }, cur.van ? t('huis.bewerkKopie', { naam: cur.van.naam }) : t(cur.id ? 'live.hintSaved' : 'live.hintNew'));
+  // Van een ander (huishouden, of zonder naam uit de dobbelsteen): bewaren maakt een kopie, het origineel blijft
+  const vanAnder = !!cur.van || (!!cur.dobbel && !cur.dobbel.eigen && !cur.id);
+  const status = h('span', { class: 'ed-status muted' },
+    cur.van ? t('huis.bewerkKopie', { naam: cur.van.naam }) : vanAnder ? t('dobbel.bewerkKopie') : t(cur.id ? 'live.hintSaved' : 'live.hintNew'));
   const cancel = h('button', { type: 'button', class: 'btn btn-ghost' }, t('editor.cancel'));
-  const save = h('button', { type: 'button', class: 'btn btn-light' }, h('span', { html: icon('check') }), cur.van ? t('huis.bewaarKopie') : t(cur.id ? 'editor.save' : 'live.apply'));
+  const save = h('button', { type: 'button', class: 'btn btn-light' }, h('span', { html: icon('check') }), vanAnder ? t('huis.bewaarKopie') : t(cur.id ? 'editor.save' : 'live.apply'));
   cancel.addEventListener('click', () => {
     if (liveEditor?.dirty && !window.confirm(t('live.discard'))) return;
     liveEditor = null;
@@ -506,7 +559,7 @@ function showLiveEditor(cur) {
     const recipe = liveEditor.recipe();
     if (!recipe.ingredient_groups.length && !recipe.instruction_groups.length) { toast(t('live.empty')); return; }
     save.disabled = true;
-    if (cur.van && !cur.diner) {
+    if (vanAnder && !cur.diner) {
       // Het recept van de ander blijft zoals het is; jij krijgt een kopie in je eigen recepten
       if (!(await bewaarKopie(cur, recipe))) save.disabled = false;
       return;
@@ -1070,6 +1123,7 @@ function openMenu(anchor, items, { up } = {}) {
   for (const it of items) {
     if (!it) continue;
     if (it.sep) { menu.append(h('div', { class: 'menu-sep' })); continue; }
+    if (it.kop) { menu.append(h('div', { class: 'menu-kop', role: 'presentation' }, it.kop)); continue; }
     menu.append(h('button', { class: 'menu-item' + (it.danger ? ' danger' : ''), role: 'menuitem', onclick: (e) => { e.preventDefault(); e.stopPropagation(); closeMenus(); it.onclick(); } },
       h('span', { html: icon(it.icon) }), it.label));
   }
@@ -1788,6 +1842,10 @@ function openSettings() {
       h('span', { html: icon(isIOS() ? 'share' : 'link') }), t('forward.settingsBtn'))));
 
   if (u) {
+    rows.push(
+      h('div', { class: 'set-row' }, h('span', null, `${t('dobbel.instelling')}: ${t('dobbel.instellingVraag').toLowerCase()}`),
+        seg([['1', t('settings.on')], ['0', t('settings.off')]], u.dobbelsteen === false ? '0' : '1', (v) => persist({ dobbelsteen: v === '1' }))),
+      h('p', { class: 'muted small set-note' }, t('dobbel.instellingTekst')));
     rows.push(h('div', { class: 'set-block' }, h('p', { class: 'set-label' }, t('huis.titel')),
       h('p', { class: 'muted small' }, t('huis.instellingTekst')),
       h('button', { class: 'btn btn-outline', type: 'button', onclick: () => { m.close(); navigate('/huishouden'); } },

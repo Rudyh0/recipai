@@ -1016,3 +1016,32 @@ body.aanwijs-open { overflow: hidden; }
 .huis-doe-mee-ic { display: inline-grid; place-items: center; width: 48px; height: 48px; border-radius: 14px; background: var(--surface-soft); color: var(--accent); margin-top: 24px; }
 .huis-doe-mee-ic svg { width: 26px; height: 26px; }
 .huis-let-op { padding: 10px 12px; border-radius: 10px; background: var(--surface-soft); }
+
+/* ---------------------------------------------------------------- dobbelsteen */
+.composer-dobbel {
+  width: 40px; height: 40px; flex: none; border: 0; border-radius: 50%; display: grid; place-items: center;
+  background: none; color: var(--text-2); transition: transform 0.25s;
+}
+.composer-dobbel:hover { background: var(--hover); color: var(--text); transform: rotate(-12deg); }
+.composer-dobbel .ic { width: 21px; height: 21px; }
+.menu-kop { padding: 6px 10px 4px; font-size: 12.5px; font-weight: 600; color: var(--text-3); }
+.dobbel-balk {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; margin: 0 0 10px; padding: 8px 8px 8px 12px;
+  border-radius: 12px; background: var(--surface-soft); font-size: 0.9rem;
+}
+.dobbel-steen { display: grid; color: var(--accent); }
+.dobbel-steen svg { width: 18px; height: 18px; }
+.dobbel-tekst { flex: 1 1 220px; min-width: 0; }
+.dobbel-knoppen { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+.dobbel-knoppen .btn .ic { width: 16px; height: 16px; }
+.dobbel-ander { width: 30px; padding: 0; justify-content: center; }
+.dobbel-rolt svg { width: 18px; height: 18px; animation: dobbel-rol 0.9s cubic-bezier(0.4, 0, 0.3, 1) infinite; }
+@keyframes dobbel-rol { 0% { transform: rotate(0) translateY(0); } 40% { transform: rotate(200deg) translateY(-3px); } 100% { transform: rotate(360deg) translateY(0); } }
+@media (max-width: 420px) {
+  .composer-dobbel { width: 36px; height: 36px; }
+  .composer { gap: 4px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dobbel-rolt svg { animation: none; }
+  .composer-dobbel:hover { transform: none; }
+}

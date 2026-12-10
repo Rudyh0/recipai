@@ -55,7 +55,7 @@ class App(unittest.TestCase):
         cls.map = tempfile.mkdtemp()
         # Elke test maakt een eigen account; de grens van vijf per uur per adres is voor echte bezoekers.
         cls.oude_grens = web.LIMITS["register"]
-        web.LIMITS["register"] = (100, 3600)
+        web.LIMITS["register"] = (1000, 3600)
         cls.app = web.App(os.path.join(cls.map, "t.db"), WEB)
         cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), web.make_handler(cls.app))
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
@@ -510,6 +510,55 @@ class App(unittest.TestCase):
         email = f"{naam.lower()}{time.time_ns()}@voorbeeld.nl"
         self.api(pg, "POST", "register", {"email": email, "password": "geheim123", "name": naam})
         return pg, email
+
+    def test_dobbelsteen(self):
+        """Gooi een soort gerecht: een recept van een ander komt zonder naam en zonder notities; bewerken maakt een kopie."""
+        gast = self.pagina(viewport={"width": 1280, "height": 900})
+        gast.goto(self.url + "/")
+        gast.click(".composer-dobbel")
+        gast.wait_for_selector(".modal .auth-form")  # eerst inloggen
+        ben, _ = self.gebruiker("Ben")
+        kruidcake = self.recept(ben, "Kruidcake", ["250 g bloem", "4 eieren"], ("Bak 60 minuten.",), notes="Geheim recept van Ben")
+        anna, _ = self.gebruiker("Anna")
+        anna.goto(self.url + "/")
+        anna.click(".composer-dobbel")
+        self.assertEqual(anna.locator(".menu .menu-item").all_inner_texts(), ["Voorgerecht", "Hoofdgerecht", "Nagerecht", "Snack", "Bakken"])
+        anna.click(".menu .menu-item:has-text('Bakken')")
+        anna.wait_for_selector(".dobbel-balk")
+        anna.wait_for_url("**/dobbelsteen/bakken")
+        self.assertEqual(anna.locator("h1.recipe-title").inner_text(), "Kruidcake")
+        self.assertIn("van iemand anders", anna.locator(".dobbel-balk").inner_text())
+        self.assertIn("Huisrecept", anna.locator(".recipe-head").inner_text())
+        self.assertNotIn("Ben", anna.locator("#content").inner_text())  # geen naam, geen notities
+        self.assertTrue(anna.locator("#top-actions button:has-text('Opslaan')").is_visible())
+        # Nog een keer: er is maar één, dus weer deze
+        anna.click(".dobbel-balk button:has-text('Nog een keer')")
+        anna.wait_for_selector(".dobbel-balk")
+        self.assertEqual(anna.locator("h1.recipe-title").inner_text(), "Kruidcake")
+        # Bewerken bewaart een kopie bij Anna; het recept van Ben blijft zoals het was
+        anna.click(".tool-edit")
+        anna.wait_for_selector(".live-edit")
+        self.assertIn("kopie", anna.locator(".ed-bar .ed-status").inner_text())
+        anna.locator(".live-edit .ed-num").first.fill("8")
+        anna.click(".ed-bar .btn-light")
+        anna.wait_for_url("**/recipe/*")
+        kopie = anna.url.rsplit("/", 1)[1]
+        self.assertNotEqual(kopie, kruidcake)
+        self.assertEqual(self.api(anna, "GET", f"recipes/{kopie}")["recipe"]["servings"], 8)
+        self.assertEqual(self.api(ben, "GET", f"recipes/{kruidcake}")["recipe"]["servings"], 4)
+        # Nu heeft Anna hem zelf: dezelfde taart telt één keer, en dan krijgt ze haar eigen kopie
+        anna.goto(self.url + "/dobbelsteen/bakken")
+        anna.wait_for_selector(".dobbel-balk")
+        self.assertIn("uit je eigen receptenboek", anna.locator(".dobbel-balk").inner_text())
+        self.assertIn("Eigen recept", anna.locator(".recipe-head").inner_text())
+        # Ben zet in de instellingen uit dat zijn recepten meedoen
+        ben.goto(self.url + "/")
+        ben.click(".account-btn")
+        ben.click(".menu-item:has-text('Instellingen')")
+        with ben.expect_response(lambda r: r.url.endswith("/api/me") and r.request.method == "PATCH"):
+            ben.click(".modal .set-row:has-text('Dobbelsteen') button:has-text('Uit')")
+        self.assertFalse(self.api(ben, "GET", "me")["user"]["dobbelsteen"])
+        self.assertEqual(self.fouten, [])
 
     def test_huishouden(self):
         anna, _ = self.gebruiker("Anna")

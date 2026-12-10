@@ -5,6 +5,7 @@ Eerst wat de site zelf meegeeft (recipeCategory, recipeCuisine, keywords), dan w
 ingrediënten. Nederlands en Engels (en de gangbare namen van gerechten in andere talen). Je kunt de labels zelf
 aanpassen in de editor; dan rekent RecipAI ze niet opnieuw uit.
 """
+import hashlib
 import re
 import unicodedata
 
@@ -30,8 +31,10 @@ SOORTEN = {
     "taco's en wraps": r"taco|tacos|taquitos|flautas|tostadas|wrap|wraps|burrito|quesadilla|fajita|fajitas|enchilada|tortilla wrap",
     "sandwich": r"sandwich|tosti|panini|broodje|toastie|bagel|croque",
     "hartige taart": r"quiche|hartige taart|tarte salée|galette|pie with|pot pie|börek|borek|spanakopita",
-    "gebak": r"cake|\w*taart\w*|tart|cheesecake|brownie|brownies|muffin|muffins|cupcake|cupcakes|cookie|cookies|koekjes|koekje|"
-             r"biscuits|scones|donut|donuts|doughnut|doughnuts|gebak|bundt|tiramisu|crumble|cobbler|pie|tarte|kuchen|torte|"
+    "gebak": r"\w*cakes?(?<!pancake)(?<!pancakes)(?<!fishcake)(?<!fishcakes)(?<!crabcake)(?<!crabcakes)(?<!hotcakes)"
+             r"(?<!crab cake)(?<!crab cakes)(?<!fish cake)(?<!fish cakes)(?<!rice cake)(?<!rice cakes)|"
+             r"\w*koek(?:en|je|jes)?(?<!pannenkoek)(?<!pannenkoeken)(?<!pannenkoekje)(?<!pannenkoekjes)|\w*taart\w*|tart|cheesecake|brownie|brownies|muffin|muffins|cupcake|cupcakes|cookie|cookies|koekjes|koekje|"
+             r"biscuits|scones|donut|donuts|doughnut|doughnuts|gebak|bundt|crumble|cobbler|pie|tarte|kuchen|torte|"
              r"baklava|cannoli|pizzelles|gingerbread|peperkoek|ontbijtkoek|cinnamon rolls?|kaneelbroodjes",
     "brood": r"\w*brood|bread|focaccia|naan|pita|ciabatta|baguette|bolletjes|broodjes|brioche|challah|rolls|flatbread|"
              r"sourdough|zuurdesem",
@@ -235,16 +238,48 @@ def zoektekst(r):
     return _norm(" ".join(stukken))[:900]
 
 
+VERSIE = 2  # hoger zetten als bereken() beter wordt: dan worden oudere labels vanzelf opnieuw uitgerekend
+
+
+def verouderd(lab):
+    """Moeten deze labels (opnieuw) uitgerekend worden? Zelf aangepaste labels nooit."""
+    return not isinstance(lab, dict) or (not lab.get("handmatig") and lab.get("v") != VERSIE)
+
+
 def vul_aan(r):
     """Zet labels in het recept (tenzij je ze zelf hebt aangepast). Geeft het recept terug."""
     huidig = r.get("labels") if isinstance(r.get("labels"), dict) else None
     if huidig and huidig.get("handmatig"):
         return r
-    r["labels"] = bereken(r)
+    r["labels"] = {**bereken(r), "v": VERSIE}
     return r
 
 
 DIETEN = ["vegetarisch", "vegan", "vis", "vlees", "glutenvrij", "lactosevrij", "koolhydraatarm"]
+
+# --------------------------------------------------------------------------- dobbelsteen
+DOBBELSTEEN = ["voorgerecht", "hoofdgerecht", "nagerecht", "snack", "bakken"]
+
+
+def dobbelsteen_past(keuze, lab):
+    """Hoort een recept met deze labels bij wat je met de dobbelsteen wilt (voorgerecht, ..., bakken)?"""
+    lab = lab if isinstance(lab, dict) else {}
+    gang, soort = set(lab.get("gang") or []), set(lab.get("soort") or [])
+    if keuze == "voorgerecht":  # een soep telt als voorgerecht, tenzij hij als hoofdgerecht te boek staat
+        return "voorgerecht" in gang or ("soep" in gang and "hoofdgerecht" not in gang)
+    if keuze == "bakken":
+        return bool({"gebak", "brood"} & soort)
+    return keuze in gang
+
+
+def gerecht_sleutel(titel, url):
+    """Hetzelfde gerecht bij meer mensen (dezelfde pagina, of zonder pagina dezelfde titel) krijgt dezelfde sleutel."""
+    m = re.match(r"^https?://(?:www\.)?([^/?#]+)([^?#]*)", (url or "").strip(), re.I)
+    if m:
+        bron = "u:" + m.group(1).lower() + m.group(2).rstrip("/")
+    else:
+        bron = "t:" + re.sub(r"\s+", " ", _norm(titel)).strip()
+    return hashlib.sha1(bron.encode("utf-8")).hexdigest()[:12]
 
 
 def uit_tekst(tekst):

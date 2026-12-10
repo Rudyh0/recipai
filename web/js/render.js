@@ -97,7 +97,8 @@ export class RecipeView {
       head.append(h('a', { class: 'source-chip', href: src, target: '_blank', rel: 'noopener noreferrer' },
         h('span', { html: icon('link') }), r.source_name || hostOf(src), h('span', { class: 'ext', html: icon('external') })));
     } else if (r.method === 'manual' || !src) {
-      head.append(h('span', { class: 'source-chip plain' }, h('span', { html: icon('pencilBook') }), t('recipe.ownRecipe')));
+      // Zonder bron: bij je eigen recept "Eigen recept", bij dat van een ander (huishouden, dobbelsteen) "Huisrecept"
+      head.append(h('span', { class: 'source-chip plain' }, h('span', { html: icon('pencilBook') }), t(this.o.vanAnder ? 'recipe.huisrecept' : 'recipe.ownRecipe')));
     }
     head.append(h('h1', { class: 'recipe-title' }, r.title));
     if (r.translated_from && r.translated_from !== r.lang) {

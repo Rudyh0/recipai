@@ -12,7 +12,7 @@ jobs:
       - name: PDF en oude Word-bestanden (Poppler, antiword)
         run: sudo apt-get install -y -q poppler-utils antiword >/dev/null
       - name: Uitlezen, vertalen, taalmodel, diners en bestanden (Python 3.10, zoals Ubuntu 22.04)
-        run: cd server && python3 -m unittest tests/test_extract.py tests/test_vertaler.py tests/test_taalmodel.py tests/test_browserhulp.py tests/test_doorsturen.py tests/test_diners.py tests/test_huishouden.py tests/test_bestanden.py tests/test_installer.py
+        run: cd server && python3 -m unittest tests/test_extract.py tests/test_vertaler.py tests/test_taalmodel.py tests/test_browserhulp.py tests/test_doorsturen.py tests/test_diners.py tests/test_huishouden.py tests/test_dobbelsteen.py tests/test_bestanden.py tests/test_installer.py
       - name: API end-to-end
         run: |
           python3 -m http.server 8801 --directory server/tests/fixtures --bind 127.0.0.1 &

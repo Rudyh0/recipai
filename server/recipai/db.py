@@ -94,6 +94,9 @@ CREATE TABLE IF NOT EXISTS import_cache (
     data    TEXT NOT NULL,
     fetched INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS dobbelsteen_uit (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE
+);
 """
 
 SESSION_DAYS = 90
@@ -287,11 +290,11 @@ class DB:
                     data = json.loads(r.pop("data"))
                 except ValueError:
                     data = {}
-                if not isinstance(data.get("labels"), dict):
-                    labels.vul_aan(data)  # oudere recepten: één keer uitrekenen en bewaren
+                if labels.verouderd(data.get("labels")):
+                    labels.vul_aan(data)  # oudere recepten (of betere labels): één keer uitrekenen en bewaren
                     bijwerken.append((json.dumps(data, ensure_ascii=False), r["id"]))
                 r["tijd"] = labels.tijd(data)
-                r["labels"] = {k: v for k, v in data["labels"].items() if k != "handmatig"}
+                r["labels"] = {k: v for k, v in data["labels"].items() if k not in ("handmatig", "v")}
                 r["zoek"] = labels.zoektekst(data)
                 r["porties"] = data.get("servings")
                 recipes.append(r)
@@ -621,6 +624,75 @@ class DB:
                 c.execute("UPDATE huishoudens SET eigenaar = ? WHERE id = ? AND eigenaar = ?", (over[0], hid, uid))
                 c.execute("UPDATE uitnodigingen SET van = ? WHERE huishouden_id = ? AND van = ?", (over[0], hid, uid))
 
+    # ------------------------------------------------------------------ dobbelsteen
+    def dobbelsteen_doet_mee(self, uid):
+        """Mogen anderen mijn recepten (zonder naam) via de dobbelsteen tegenkomen? Standaard wel."""
+        with self.connect() as c:
+            return not c.execute("SELECT 1 FROM dobbelsteen_uit WHERE user_id = ?", (uid,)).fetchone()
+
+    def zet_dobbelsteen(self, uid, mee):
+        with self.connect() as c:
+            if mee:
+                c.execute("DELETE FROM dobbelsteen_uit WHERE user_id = ?", (uid,))
+            else:
+                c.execute("INSERT OR IGNORE INTO dobbelsteen_uit(user_id) VALUES (?)", (uid,))
+
+    def dobbelsteen(self, uid, keuze, niet=()):
+        """Een willekeurig gerecht van deze soort (voorgerecht, hoofdgerecht, nagerecht, snack, bakken): uit je eigen
+        recepten en die van iedereen die meedoet. Hetzelfde gerecht bij meer mensen telt één keer, en wat in niet
+        staat (de sleutels van wat je net zag) komt pas weer als er niets anders meer is.
+        Geeft {"id": id als het je eigen recept is, anders None, "recept": ..., "sleutel": ..., "aantal": ...} of None.
+        Een recept van een ander komt zonder naam en zonder notities: alleen het gerecht zelf."""
+        from . import labels
+        with self.connect() as c:
+            waar = "WHERE user_id = ? OR user_id NOT IN (SELECT user_id FROM dobbelsteen_uit)"
+            try:
+                rijen = c.execute(f"SELECT id, user_id, title, source_url, json_extract(data, '$.labels') AS labels FROM recipes {waar}",  # noqa: S608
+                                  (uid,)).fetchall()
+            except sqlite3.OperationalError:  # SQLite zonder JSON-functies: dan in Python
+                rijen = [{**dict(r), "labels": json.dumps(json.loads(r["data"]).get("labels")) if r["data"] else None}
+                         for r in c.execute(f"SELECT id, user_id, title, source_url, data FROM recipes {waar}", (uid,))]  # noqa: S608
+            alle = {}
+            for r in rijen:
+                try:
+                    alle[r["id"]] = json.loads(r["labels"]) if r["labels"] else None
+                except ValueError:
+                    alle[r["id"]] = None
+            zonder = [rid for rid, lab in alle.items() if labels.verouderd(lab)][:300]
+            if zonder:  # oudere recepten (of betere labels): nu uitrekenen en bewaren
+                vragen = ",".join("?" * len(zonder))
+                for row in c.execute(f"SELECT id, data FROM recipes WHERE id IN ({vragen})", zonder).fetchall():  # noqa: S608
+                    try:
+                        data = json.loads(row["data"])
+                    except ValueError:
+                        continue
+                    labels.vul_aan(data)
+                    alle[row["id"]] = data["labels"]
+                    c.execute("UPDATE recipes SET data = ? WHERE id = ?", (json.dumps(data, ensure_ascii=False), row["id"]))
+        groepen = {}
+        for r in rijen:
+            if labels.dobbelsteen_past(keuze, alle.get(r["id"]) or {}):
+                groepen.setdefault(labels.gerecht_sleutel(r["title"], r["source_url"]), []).append(r)
+        if not groepen:
+            return None
+        gezien = set(niet)
+        kandidaten = [k for k in groepen if k not in gezien]
+        if not kandidaten:  # alles al gezien: opnieuw, maar niet meteen hetzelfde als net
+            kandidaten = [k for k in groepen if not niet or k != niet[-1]] or list(groepen)
+        sleutel = secrets.choice(kandidaten)
+        rij = next((r for r in groepen[sleutel] if r["user_id"] == uid), None) or secrets.choice(groepen[sleutel])
+        with self.connect() as c:
+            row = c.execute("SELECT data FROM recipes WHERE id = ?", (rij["id"],)).fetchone()
+        if not row:
+            return None
+        recept = json.loads(row["data"])
+        eigen = rij["user_id"] == uid
+        if not eigen:
+            recept.pop("notes", None)  # kan iets persoonlijks zijn
+            if not recept.get("source_url"):
+                recept.pop("author", None)  # zelf geschreven of uit een eigen kookboek: geen naam
+        return {"id": rij["id"] if eigen else None, "recept": recept, "sleutel": sleutel, "aantal": len(groepen)}
+
     def huishouden_recepten(self, uid):
         """De recepten van de andere leden van mijn huishouden (kort, zoals in de bibliotheek), met van wie ze zijn."""
         from . import labels
@@ -642,7 +714,7 @@ class DB:
                 r.pop("name")
                 r.pop("email")
                 r["tijd"] = labels.tijd(data)
-                r["labels"] = {k: v for k, v in (data.get("labels") or {}).items() if k != "handmatig"}
+                r["labels"] = {k: v for k, v in (data.get("labels") or {}).items() if k not in ("handmatig", "v")}
                 r["zoek"] = labels.zoektekst(data)
                 r["porties"] = data.get("servings")
                 uit.append(r)
