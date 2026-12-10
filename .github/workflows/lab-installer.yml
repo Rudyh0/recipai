@@ -71,13 +71,13 @@ jobs:
           import io, sys; sys.path.insert(0, 'tests')
           import test_bestanden
           from PIL import Image
-          Image.open(io.BytesIO(test_bestanden.kookboekfoto())).save('/tmp/pagina.png')
+          Image.open(io.BytesIO(test_bestanden.kookboekfoto())).save('/tmp/pagina.png', compress_level=0)  # ongecomprimeerd: ruim 11 MB
           open('/tmp/pasta.pdf', 'wb').write(test_bestanden.pdf([('Pasta met pesto', 60, 80, 26), ('Ingredienten', 60, 150, 14),
               ('200 g spaghetti', 60, 170, 11), ('1 potje pesto', 60, 185, 11), ('Bereiding', 260, 150, 14),
               ('Kook de spaghetti en meng met de pesto.', 260, 170, 11)]))
           ")
           ls -la /tmp/pagina.png
-          test "$(stat -c %s /tmp/pagina.png)" -gt 1100000   # groter dan de gewone limiet van nginx
+          test "$(stat -c %s /tmp/pagina.png)" -gt 9500000   # boven de 1 MB en 9 MB van de andere routes: alleen /api/bestand laat dit door
           sudo recipai bestand /tmp/pasta.pdf | tee /tmp/pdf.txt
           grep -q 'Pasta met pesto' /tmp/pdf.txt
           W="curl -fsSk --resolve recipai.test:443:127.0.0.1 -H X-RecipAI:1 -H Origin:https://recipai.test"
@@ -139,6 +139,10 @@ jobs:
           sudo recipai-update --forceer
           grep -q 'location = /api/bestand' /etc/nginx/sites-available/recipai
           sudo nginx -t
+          sleep 2
+          # En nginx laat nu echt weer een foto van ruim 11 MB door.
+          W="curl -fsSk --resolve recipai.test:443:127.0.0.1 -H X-RecipAI:1 -H Origin:https://recipai.test"
+          $W -F "bestand=@/tmp/pagina.png;type=image/png" https://recipai.test/api/bestand | grep -q '"job"'
           sudo bash install.sh --ja --branch "$GITHUB_REF_NAME"
           sleep 2
           POORT="$(sudo bash -c '. /etc/recipai/config && echo "$CFG_API_POORT"')"
