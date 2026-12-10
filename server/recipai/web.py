@@ -74,6 +74,11 @@ LIMITS = {
     "bestand": (30, 600),
 }
 MAX_UPLOAD = 40 * 1024 * 1024
+# Dezelfde Content-Security-Policy als nginx (install.sh) meestuurt; hier alleen voor de pagina's die deze server
+# zelf uitdeelt als hij lokaal ook de website serveert (ontwikkelen en de tests), zodat die zich gedragen als echt.
+CSP = ("default-src 'self'; img-src 'self' data: https: http:; style-src 'self' 'unsafe-inline'; script-src 'self'; "
+       "connect-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; "
+       "object-src 'none'")
 
 
 # ----------------------------------------------------------------------------- server
@@ -943,7 +948,10 @@ def make_handler(app):
                 ctype += "; charset=utf-8"
             with open(full, "rb") as f:
                 data = f.read()
-            return self.send(200, data, ctype, {"Cache-Control": "no-cache"})
+            extra = {"Cache-Control": "no-cache"}
+            if ctype.startswith("text/html"):
+                extra["Content-Security-Policy"] = CSP
+            return self.send(200, data, ctype, extra)
 
     return Handler
 

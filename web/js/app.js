@@ -7,6 +7,7 @@ import { RecipeView, unitSwitch } from './render.js';
 import { LiveEditor } from './editor.js';
 import { zoekPaneel } from './zoeken.js';
 import { dinerPagina, modusSchakelaar, leegDiner, huidigConcept, zetConcept } from './diner.js';
+import { duurVeld, totaleTijd } from './duur.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 
@@ -1184,8 +1185,8 @@ async function viewEditor(id, draft) {
   const desc = h('textarea', { class: 'input textarea', rows: '2', maxlength: '2000' }, r.description || '');
   const image = h('input', { class: 'input', type: 'url', value: r.image || '', placeholder: 'https://…' });
   const serv = h('input', { class: 'input', type: 'number', min: '1', max: '500', step: '1', value: r.servings ?? '' });
-  const prep = h('input', { class: 'input', type: 'number', min: '0', max: '10000', value: r.prep_min ?? '' });
-  const cook = h('input', { class: 'input', type: 'number', min: '0', max: '10000', value: r.cook_min ?? '' });
+  const prep = duurVeld(r.prep_min, { naam: t('editor.prep'), klasse: 'input' });
+  const cook = duurVeld(r.cook_min, { naam: t('editor.cook'), klasse: 'input' });
   const ings = h('textarea', { class: 'input textarea mono', rows: '10', placeholder: t('editor.ingredientsPh') }, groupsToText(r.ingredient_groups, 'items'));
   const steps = h('textarea', { class: 'input textarea', rows: '10', placeholder: t('editor.stepsPh') }, groupsToText(r.instruction_groups, 'steps'));
   const notes = h('textarea', { class: 'input textarea', rows: '3' }, r.notes || '');
@@ -1195,8 +1196,8 @@ async function viewEditor(id, draft) {
   const save = async (e) => {
     e?.preventDefault();
     err.hidden = true;
-    const p = parseInt(prep.value, 10) || null;
-    const c = parseInt(cook.value, 10) || null;
+    const p = prep.minuten();
+    const c = cook.minuten();
     const rec = {
       ...r,
       title: title.value.trim(),
@@ -1205,7 +1206,7 @@ async function viewEditor(id, draft) {
       servings: parseFloat(serv.value) || null,
       prep_min: p,
       cook_min: c,
-      total_min: (p || c) ? (p || 0) + (c || 0) : (r.total_min || null),
+      total_min: totaleTijd(r, p, c),
       ingredient_groups: textToGroups(ings.value, 'items'),
       instruction_groups: textToGroups(steps.value, 'steps'),
       notes: notes.value.trim(),
@@ -1240,7 +1241,7 @@ async function viewEditor(id, draft) {
     h('h1', { class: 'editor-title' }, id || draft ? t('editor.edit') : t('editor.new')),
     field(t('editor.title'), title),
     field(t('editor.description'), desc),
-    h('div', { class: 'field-row' }, field(t('editor.servings'), serv), field(t('editor.prep'), prep), field(t('editor.cook'), cook)),
+    h('div', { class: 'field-row tijden' }, field(t('editor.servings'), serv), field(t('editor.prep'), prep), field(t('editor.cook'), cook)),
     field(t('editor.ingredients'), ings, t('editor.ingredientsHelp')),
     field(t('editor.steps'), steps, t('editor.stepsHelp')),
     field(t('editor.notes'), notes),
@@ -1406,6 +1407,16 @@ function kiesBestanden(accept) {
 
 // Een foto verkleinen tot hij snel verstuurd is maar nog goed te lezen (3000 pixels aan de lange kant is ruim).
 // Draait hem meteen goed (EXIF) en maakt van een iPhone-foto (HEIC) een JPEG, als de browser dat kan lezen.
+// Een bestand als data:-adres (voor het voorbeeld van een foto).
+function alsDataUrl(blob) {
+  return new Promise((ok, nee) => {
+    const r = new FileReader();
+    r.onload = () => ok(r.result);
+    r.onerror = () => nee(r.error);
+    r.readAsDataURL(blob);
+  });
+}
+
 async function verkleinFoto(file) {
   if (!file.type.startsWith('image/') || file.type === 'image/gif') return file;
   try {
@@ -1428,12 +1439,12 @@ async function verkleinFoto(file) {
 const STAP_TEKST = { wacht: 'bestand.wacht', start: 'bestand.start', pdf: 'bestand.pdf', rechtzetten: 'bestand.rechtzetten', lezen: 'bestand.lezen', nakijken: 'bestand.nakijken', opbouwen: 'bestand.opbouwen' };
 
 // Bestanden naar de server, en wachten tot ze gelezen zijn. Geeft { recipe, onzeker, info }.
-async function leesBestanden(files, { voortgang } = {}) {
+async function leesBestanden(files, { voortgang, verkleind = false } = {}) {
   if (files.length > 12) throw new ApiError('te_veel_bestanden', 400);
   voortgang?.(t('bestand.versturen'));
   const fd = new FormData();
   for (const f of files) {
-    const klaar = await verkleinFoto(f);
+    const klaar = verkleind ? f : await verkleinFoto(f);
     fd.append('bestand', klaar, klaar.name || 'bestand');
   }
   let res;
@@ -1467,15 +1478,26 @@ async function viewBestanden(files, { klaar } = {}) {
   recipeView = null;
   markActive();
   placeComposer('dock');
-  const fotos = files.filter((f) => f.type.startsWith('image/')).map((f) => ({ url: URL.createObjectURL(f), naam: f.name }));
+  const isFoto = (f) => f.type.startsWith('image/');
+  const fotos = files.filter(isFoto).map((f) => ({ url: '', naam: f.name }));
+  const duimen = fotos.slice(0, 6).map(() => h('img', { alt: '' }));
   const bubbel = h('div', { class: 'bubble-row' }, h('div', { class: 'bubble bestand-bubbel' },
-    fotos.length ? h('div', { class: 'bestand-duimen' }, fotos.slice(0, 6).map((x) => h('img', { src: x.url, alt: '' }))) : null,
-    files.filter((f) => !f.type.startsWith('image/')).map((f) => h('div', { class: 'bestand-naam' }, h('span', { html: icon('file') }), f.name))));
+    duimen.length ? h('div', { class: 'bestand-duimen' }, duimen) : null,
+    files.filter((f) => !isFoto(f)).map((f) => h('div', { class: 'bestand-naam' }, h('span', { html: icon('file') }), f.name))));
   const status = h('div', { class: 'shimmer' }, t('bestand.versturen'));
   $('#content').className = 'content';
   $('#content').replaceChildren(h('div', { class: 'thread' }, bubbel, h('div', { class: 'thinking' }, h('div', { class: 'assistant-mark', html: LOGO }), h('div', null, status))));
   try {
-    const res = await leesBestanden(files, { voortgang: (tekst) => { if (seq === importSeq) status.textContent = tekst; } });
+    // Eén keer verkleinen: dezelfde foto gaat naar de server en blijft hier te zien naast het recept.
+    // Als data:-adres, want de CSP van de site laat geen blob:-adressen toe voor afbeeldingen.
+    const verkleind = await Promise.all(files.map((f) => verkleinFoto(f)));
+    const kleineFotos = verkleind.filter(isFoto);
+    for (let i = 0; i < fotos.length; i++) {
+      try { fotos[i].url = await alsDataUrl(kleineFotos[i]); } catch { /* dan alleen geen voorbeeld */ }
+      if (duimen[i] && fotos[i].url) duimen[i].src = fotos[i].url;
+    }
+    if (seq !== importSeq) return;
+    const res = await leesBestanden(verkleind, { verkleind: true, voortgang: (tekst) => { if (seq === importSeq) status.textContent = tekst; } });
     if (seq !== importSeq) return;
     viewBeoordeel(res, fotos, { klaar });
   } catch (e) {
@@ -1485,7 +1507,8 @@ async function viewBestanden(files, { klaar } = {}) {
 }
 
 // Nakijken: het recept in de bewerker, met de twijfelachtige regels gemarkeerd en de foto ernaast.
-function viewBeoordeel(res, fotos, { klaar } = {}) {
+function viewBeoordeel(res, alleFotos, { klaar } = {}) {
+  const fotos = alleFotos.filter((x) => x.url);
   state.view = 'edit';
   recipeView = null;
   const recipe = res.recipe;

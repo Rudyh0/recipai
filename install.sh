@@ -698,6 +698,25 @@ fi
 git -C "$BRON" reset -q --hard FETCH_HEAD
 git -C "$BRON" clean -q -fdx
 
+# Eerst dit script zelf bijwerken (het staat in install.sh) en dan meteen de nieuwe versie draaien, zodat nieuwe
+# stappen al bij deze update meedoen. Alleen als het nieuwe script geldig is; anders gaat de oude versie gewoon door.
+if [ -z "${RECIPAI_UPDATE_OPNIEUW:-}" ]; then
+  ZELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
+  begin="$(grep -n "^cat > \"\$UPDATE_BIN\" <<'UPDATE_SCRIPT'\$" "$BRON/install.sh" | head -n 1 | cut -d: -f1 || true)"
+  eind=""
+  [ -n "$begin" ] && eind="$(awk -v s="$begin" 'NR > s && /^UPDATE_SCRIPT$/ { print NR; exit }' "$BRON/install.sh")"
+  if [ -n "$eind" ] && [ -f "$ZELF" ]; then
+    sed -n "$((begin + 1)),$((eind - 1))p" "$BRON/install.sh" > "$ZELF.nieuw"
+    if [ -s "$ZELF.nieuw" ] && bash -n "$ZELF.nieuw" && ! cmp -s "$ZELF.nieuw" "$ZELF"; then
+      chmod 755 "$ZELF.nieuw"
+      mv -f "$ZELF.nieuw" "$ZELF"
+      echo "recipai-update zelf bijgewerkt."
+      exec env RECIPAI_UPDATE_OPNIEUW=1 "$ZELF" --forceer
+    fi
+    rm -f "$ZELF.nieuw"
+  fi
+fi
+
 # Eerst controleren of de server-code klopt; anders zetten we niets live.
 if ! find "$BRON/server/recipai" -name '*.py' -print0 | xargs -0 python3 -c '
 import ast, sys
@@ -832,23 +851,6 @@ if [ -n "${CFG_TAALMODEL_NAAM:-}" ] && [ -f "$DIENST/recipai/taalmodel.json" ] &
 fi
 echo "RecipAI bijgewerkt naar $(git -C "$BRON" rev-parse --short HEAD)."
 
-# Dit script zelf ook bijwerken (het staat in install.sh), zodat nieuwe stappen bij een volgende update meteen
-# meedoen zonder de installer. Alleen als het nieuwe script geldig is; de oude versie draait nu gewoon af.
-ZELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
-begin="$(grep -n "^cat > \"\$UPDATE_BIN\" <<'UPDATE_SCRIPT'\$" "$BRON/install.sh" | head -n 1 | cut -d: -f1 || true)"
-if [ -n "$begin" ] && [ -f "$ZELF" ]; then
-  eind="$(awk -v s="$begin" 'NR > s && /^UPDATE_SCRIPT$/ { print NR; exit }' "$BRON/install.sh")"
-  if [ -n "$eind" ]; then
-    sed -n "$((begin + 1)),$((eind - 1))p" "$BRON/install.sh" > "$ZELF.nieuw"
-    if [ -s "$ZELF.nieuw" ] && bash -n "$ZELF.nieuw" && ! cmp -s "$ZELF.nieuw" "$ZELF"; then
-      chmod 755 "$ZELF.nieuw"
-      mv -f "$ZELF.nieuw" "$ZELF"
-      echo "recipai-update zelf bijgewerkt."
-    else
-      rm -f "$ZELF.nieuw"
-    fi
-  fi
-fi
 UPDATE_SCRIPT
 chmod 755 "$UPDATE_BIN"
 

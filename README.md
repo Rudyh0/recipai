@@ -177,8 +177,8 @@ python3 -m recipai serveer --db /tmp/recipai.db --poort 8800 --web ../web
 Tests:
 
 ```bash
-node --test tests/units.test.mjs tests/boodschappen.test.mjs   # omrekenen van maten en de boodschappenlijst
-cd server && python3 -m unittest tests/test_extract.py tests/test_vertaler.py tests/test_taalmodel.py tests/test_browserhulp.py tests/test_doorsturen.py tests/test_diners.py tests/test_bestanden.py
+node --test tests/units.test.mjs tests/boodschappen.test.mjs tests/duur.test.mjs   # maten, boodschappenlijst en tijden
+cd server && python3 -m unittest tests/test_extract.py tests/test_vertaler.py tests/test_taalmodel.py tests/test_browserhulp.py tests/test_doorsturen.py tests/test_diners.py tests/test_bestanden.py tests/test_installer.py
 # foto's lezen (OCR):
 python3 -m pip install -r requirements-lezen.txt && RECIPAI_OCR_VERPLICHT=1 python3 -m unittest tests/test_bestanden.py
 # de app in een echte browser (Playwright + Chromium): verfijnde vertaling, live editor, doorsturen, het archief,

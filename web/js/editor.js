@@ -7,6 +7,7 @@ import { h } from './dom.js';
 import { icon } from './icons.js';
 import { t } from './i18n.js';
 import { formatIngredient, convertText } from './units.js';
+import { duurVeld, totaleTijd } from './duur.js';
 
 const PLAIN = (() => {
   const d = document.createElement('div');
@@ -77,8 +78,8 @@ export class LiveEditor {
     this.desc = editable('p', r.description, 'recipe-desc', t('live.descPh'), true);
     const num = (v, min, max) => h('input', { class: 'ed-num', type: 'number', inputmode: 'numeric', min, max, value: v ?? '' });
     this.serv = num(r.servings, '1', '500');
-    this.prep = num(r.prep_min, '0', '10000');
-    this.cook = num(r.cook_min, '0', '10000');
+    this.prep = duurVeld(r.prep_min, { naam: t('editor.prep') });
+    this.cook = duurVeld(r.cook_min, { naam: t('editor.cook') });
     const meta = h('div', { class: 'recipe-meta ed-meta' },
       h('label', null, h('span', { class: 'muted' }, t('editor.servings')), this.serv),
       h('label', null, h('span', { class: 'muted' }, t('editor.prep')), this.prep),
@@ -265,6 +266,7 @@ export class LiveEditor {
     })).filter((g) => g[key].length);
     const n = (el) => (el.value === '' ? null : Math.max(0, Math.round(Number(el.value))));
     const labelsNu = textOf(this.labels).replace(/\s+/g, ' ').trim();
+    const prep = this.prep.minuten(), cook = this.cook.minuten();
     return {
       ...this.r,
       ...(labelsNu !== this.labelsBegin ? { labels_tekst: labelsNu } : {}),
@@ -272,9 +274,9 @@ export class LiveEditor {
       description: textOf(this.desc),
       notes: textOf(this.notes),
       servings: n(this.serv) || null,
-      prep_min: n(this.prep),
-      cook_min: n(this.cook),
-      total_min: n(this.prep) != null || n(this.cook) != null ? (n(this.prep) || 0) + (n(this.cook) || 0) : this.r.total_min,
+      prep_min: prep,
+      cook_min: cook,
+      total_min: totaleTijd(this.r, prep, cook),
       ingredient_groups: groups(this.ingWrap, 'items'),
       instruction_groups: groups(this.stepWrap, 'steps'),
     };

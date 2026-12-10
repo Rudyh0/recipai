@@ -1,0 +1,85 @@
+"""Controles op install.sh die snel kunnen, zonder een echte server (dat doet het lab op GitHub).
+
+    cd server && python3 -m unittest tests/test_installer.py
+"""
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+from recipai import web
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+INSTALL = os.path.join(REPO, "install.sh")
+
+
+def updatescript(sh):
+    """Het script recipai-update zoals install.sh het neerzet (en zoals het zichzelf bijwerkt)."""
+    regels = sh.split("\n")
+    begin = regels.index("cat > \"$UPDATE_BIN\" <<'UPDATE_SCRIPT'")
+    eind = regels.index("UPDATE_SCRIPT", begin + 1)
+    return "\n".join(regels[begin + 1:eind]) + "\n"
+
+
+class Installer(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with open(INSTALL, encoding="utf-8") as f:
+            cls.sh = f.read()
+
+    def test_csp_gelijk_aan_de_server(self):
+        # De tests draaien de website via de eigen server; die moet dezelfde regels meesturen als nginx.
+        m = re.search(r'add_header Content-Security-Policy \\"(.*?)\\" always;', self.sh)
+        self.assertIsNotNone(m)
+        self.assertEqual(m.group(1), web.CSP)
+
+    def test_updatescript_is_geldig(self):
+        script = updatescript(self.sh)
+        self.assertTrue(script.startswith("#!/usr/bin/env bash\n"))
+        subprocess.run(["bash", "-n"], input=script.encode(), check=True)
+        # zichzelf bijwerken gebeurt vóór de rest, en daarna draait meteen de nieuwe versie
+        self.assertLess(script.index("RECIPAI_UPDATE_OPNIEUW"), script.index("rsync -a --delete"))
+        self.assertIn('exec env RECIPAI_UPDATE_OPNIEUW=1 "$ZELF" --forceer', script)
+
+    @unittest.skipUnless(shutil.which("awk") and shutil.which("bash"), "awk en bash nodig")
+    def test_nginx_bijwerken_geeft_hetzelfde_als_de_installer(self):
+        """Een site van vóór update 2 (zonder /api/bestand) wordt door recipai-update hetzelfde als een nieuwe."""
+        functies = "\n".join(re.findall(r"^(?:proxy_regels|schrijf_site)\(\) \{.*?^\}", self.sh, re.M | re.S))
+        self.assertIn("schrijf_site()", functies)
+        script = updatescript(self.sh)
+        awk = re.search(r"^  awk '\n(.*?)^  ' \"\$SITE\.voor-bestand\" > \"\$SITE\"$", script, re.M | re.S)
+        self.assertIsNotNone(awk)
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "functies.sh"), "w", encoding="utf-8") as f:
+                f.write(functies)
+            with open(os.path.join(d, "patch.awk"), "w", encoding="utf-8") as f:
+                f.write(awk.group(1))
+            site = os.path.join(d, "site")
+            subprocess.run(["bash", "-c", """set -euo pipefail
+                . "$1/functies.sh"
+                versie_minstens() { return 0; }
+                ln() { :; }
+                NAAM=recipai DOMEIN=recipai.test ACME_DIR=/var/www/acme CLOUDFLARE=nee HEEFT_IPV6=1
+                NGINX_VERSIE=1.24.0 WEB_DIR=/var/www/recipai API_POORT=8820 NGINX_SITE="$2"
+                schrijf_site /etc/ssl/a.crt /etc/ssl/a.key""", "-", d, site], check=True)
+            with open(site, encoding="utf-8") as f:
+                nieuw = f.read()
+            self.assertIn("location = /api/bestand {", nieuw)
+            # zoals het lab: het blok eruit, alsof de server nog van vóór update 2 is
+            oud = re.sub(r"\n    # Foto's van een kookboek[^\n]*\n    location = /api/bestand \{\n.*?\n    \}\n", "\n",
+                         nieuw, flags=re.S)
+            self.assertNotIn("/api/bestand", oud)
+            with open(site, "w", encoding="utf-8") as f:
+                f.write(oud)
+            gepatcht = subprocess.run(["awk", "-f", os.path.join(d, "patch.awk"), site], check=True,
+                                      capture_output=True, text=True).stdout
+
+        def kaal(s):  # zonder lege regels en commentaar
+            return [r for r in s.split("\n") if r.strip() and not r.strip().startswith("#")]
+        self.assertEqual(kaal(gepatcht), kaal(nieuw))
+
+
+if __name__ == "__main__":
+    unittest.main()

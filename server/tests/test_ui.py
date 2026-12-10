@@ -3,6 +3,7 @@ taalmodel, en de live editor (titel, regels, Enter, weghalen, plakken, slepen, p
 Zonder Playwright worden deze tests overgeslagen, behalve als RECIPAI_UI_VERPLICHT=1."""
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -52,6 +53,9 @@ class App(unittest.TestCase):
         cls.oud_vertaler = T.VERTALER
         T.VERTALER = NepSnel()
         cls.map = tempfile.mkdtemp()
+        # Elke test maakt een eigen account; de grens van vijf per uur per adres is voor echte bezoekers.
+        cls.oude_grens = web.LIMITS["register"]
+        web.LIMITS["register"] = (100, 3600)
         cls.app = web.App(os.path.join(cls.map, "t.db"), WEB)
         cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), web.make_handler(cls.app))
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
@@ -75,6 +79,7 @@ class App(unittest.TestCase):
         cls.llama.stop()
         cls.wereld.stop()
         T.VERTALER = cls.oud_vertaler
+        web.LIMITS["register"] = cls.oude_grens
         cls.omgeving.__exit__()
         shutil.rmtree(cls.map, ignore_errors=True)
 
@@ -83,6 +88,9 @@ class App(unittest.TestCase):
         pg = ctx.new_page()
         self.fouten = []
         pg.on("pageerror", lambda e: self.fouten.append(str(e)))
+        # Iets dat de Content-Security-Policy tegenhoudt (zoals nginx die meestuurt), is ook een fout.
+        pg.on("console", lambda m: self.fouten.append(m.text)
+              if m.type == "error" and "Content Security Policy" in m.text else None)
         pg.on("dialog", lambda d: d.accept())
         self.addCleanup(ctx.close)
         return pg
@@ -145,8 +153,20 @@ class App(unittest.TestCase):
         pg.mouse.move(a["x"] + 5, b["y"] + b["height"] * 0.8, steps=8)
         pg.mouse.up()
         pg.locator(".live-edit .ed-num").first.fill("12")
+        # Bereiden in uren: 1,5 uur wordt netjes 1 uur 30 min; de pijltjes gaan per vijf minuten
+        bereiden = pg.locator(".live-edit .ed-meta .duur").nth(1)
+        bereiden.locator(".duur-m").fill("")
+        bereiden.locator(".duur-u").fill("1,5")
+        bereiden.locator(".duur-m").click()
+        self.assertEqual([bereiden.locator(".duur-u").input_value(), bereiden.locator(".duur-m").input_value()], ["1", "30"])
+        bereiden.locator(".duur-m").press("ArrowUp")
+        self.assertEqual(bereiden.locator(".duur-m").input_value(), "35")
+        bereiden.locator(".duur-m").press("ArrowDown")
         pg.click(".ed-bar .btn-light")
         pg.wait_for_selector("article.recipe:not(.live-edit)")
+        tijden = pg.locator(".meta-times").inner_text()
+        self.assertIn("1 u 30 min", tijden)  # bereiden
+        self.assertIn("1 u 45 min", tijden)  # totaal: 15 + 90
 
         r = self.api(pg, "GET", f"recipes/{rid}")["recipe"]
         self.assertEqual(r["title"], "Oma's koekjes")
@@ -159,6 +179,7 @@ class App(unittest.TestCase):
         self.assertTrue(stappen[1].startswith("Preheat oven"), stappen[1])
         self.assertEqual(stappen[-2:], ["Laat afkoelen.", "Bestrooi met poedersuiker."])
         self.assertEqual(r["servings"], 12)
+        self.assertEqual((r["prep_min"], r["cook_min"], r["total_min"]), (15, 90, 105))
         self.assertEqual(r["ingredient_groups"][1], {"name": "For topping", "items": ["flaky sea salt"]})
 
         # Annuleren met wijzigingen: na bevestigen blijft het recept zoals het was
@@ -232,6 +253,41 @@ class App(unittest.TestCase):
         self.assertEqual(self.fouten, [])
 
 
+    def test_zelf_een_recept_met_uren(self):
+        pg = self.pagina(viewport={"width": 1280, "height": 900})
+        self.account(pg)
+        pg.goto(self.url + "/create")
+        pg.wait_for_selector("form.editor")
+        pg.fill("form.editor input.big", "Stoofvlees")
+        pg.fill("form.editor textarea.mono", "1 kg runderlappen\n2 uien")
+        pg.locator("form.editor textarea").nth(2).fill("Laat 3 uur zachtjes stoven.")
+        tijden = pg.locator("form.editor .duur")
+        tijden.nth(0).locator(".duur-m").fill("20")
+        tijden.nth(1).locator(".duur-u").fill("3")
+        tijden.nth(1).locator(".duur-m").fill("90")  # 3 uur en 90 minuten = 4 uur 30 min
+        tijden.nth(1).locator(".duur-u").click()
+        self.assertEqual([tijden.nth(1).locator(".duur-u").input_value(), tijden.nth(1).locator(".duur-m").input_value()],
+                         ["4", "30"])
+        tijden.nth(0).locator(".duur-u").fill("abc")  # geen tijd: rood, en telt niet mee
+        tijden.nth(0).locator(".duur-m").click()
+        self.assertEqual(tijden.nth(0).locator(".duur-u").get_attribute("aria-invalid"), "true")
+        tijden.nth(0).locator(".duur-u").fill("")
+        pg.click("form.editor button[type=submit]")
+        pg.wait_for_url(re.compile(r"/recipe/"))
+        pg.wait_for_selector("h1.recipe-title")
+        rid = pg.url.rsplit("/", 1)[1]
+        r = self.api(pg, "GET", f"recipes/{rid}")["recipe"]
+        self.assertEqual((r["prep_min"], r["cook_min"], r["total_min"]), (20, 270, 290))
+        self.assertIn("4 u 30 min", pg.locator(".meta-times").inner_text())
+        # en opnieuw openen: de tijd staat weer in uren en minuten
+        pg.goto(f"{self.url}/recipe/{rid}")
+        pg.wait_for_selector(".tool-edit")
+        pg.click(".tool-edit")
+        pg.wait_for_selector(".live-edit")
+        bereiden = pg.locator(".live-edit .ed-meta .duur").nth(1)
+        self.assertEqual([bereiden.locator(".duur-u").input_value(), bereiden.locator(".duur-m").input_value()], ["4", "30"])
+        self.assertEqual(self.fouten, [])
+
     # ------------------------------------------------------------------ update 2: diner, zoeken, foto's
 
     def recept(self, pg, titel, items, stappen=("Doen.",), **extra):
@@ -285,7 +341,7 @@ class App(unittest.TestCase):
         pg.keyboard.press("Enter")
         pg.wait_for_selector(".bl-rij .bl-naam:text-is('Bloemen')")
         # Bewaard (met account): na herladen alles terug, en in de zijbalk
-        pg.wait_for_function("document.querySelector('.diner-status')?.textContent === 'Bewaard'", timeout=10000)
+        pg.wait_for_function("() => document.querySelector('.diner-status')?.textContent === 'Bewaard'", timeout=10000)
         pg.wait_for_url("**/diner/*")
         pg.reload()
         pg.wait_for_selector(".gang.vol")
@@ -352,6 +408,9 @@ class App(unittest.TestCase):
         kiezer.value.set_files(foto)
         pg.wait_for_selector(".beoordeel-bar", timeout=120000)
         self.assertEqual(pg.locator(".beoordeel-foto img").count(), 1)
+        # De foto is echt te zien naast het recept (niet tegengehouden door de CSP)
+        pg.wait_for_function("() => { const i = document.querySelector('.beoordeel-foto img');"
+                             " return i && i.complete && i.naturalWidth > 0; }", timeout=10000)
         items = pg.locator(".ing-groups .ed-row .ed-text").all_inner_texts()
         self.assertEqual(items, test_bestanden.Fotos.VERWACHT_INGR)
         self.assertEqual(pg.locator("h1.recipe-title").inner_text(), "Romige pompoensoep met geroosterde pitten")
