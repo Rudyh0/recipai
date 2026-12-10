@@ -1146,6 +1146,11 @@ if [ "$TAALMODEL_OK" = 1 ]; then
   MODEL_MB=$(( $(stat -c %s "$TAALMODEL_DIR/$TAALMODEL_NAAM.gguf") / 1000000 ))
   DRAADJES="$KERNEN"
   if [ "$KERNEN" -ge 4 ]; then DRAADJES=$((KERNEN - 1)); fi  # één kern vrij voor de andere apps
+  # Zuinig met geheugen: geen extra cache van oude vragen (--cache-ram 0). Onder 16 GB ook de gewichten niet herschikken
+  # (--no-repack): dan blijven ze in het modelbestand, dat het systeem kan vrijgeven als het krap wordt. Gemeten in het
+  # lab: Gemma 4 E4B gebruikt dan ±0,5 GB eigen geheugen in plaats van ±3 GB, en is maar een paar procent trager.
+  LLAMA_ZUINIG="--cache-ram 0"
+  if [ "$GEHEUGEN_MB" -lt 15000 ]; then LLAMA_ZUINIG="$LLAMA_ZUINIG --no-repack"; fi
   cat > "/etc/systemd/system/$NAAM-taalmodel.service" <<UNIT
 [Unit]
 Description=RecipAI: taalmodel voor de beste vertaling (llama.cpp, alleen intern)
@@ -1156,7 +1161,7 @@ User=$TAALMODEL_GEBRUIKER
 Group=$TAALMODEL_GEBRUIKER
 EnvironmentFile=$TAALMODEL_ENV
 Environment=LD_LIBRARY_PATH=$TAALMODEL_DIR/llama
-ExecStart=$TAALMODEL_DIR/llama/llama-server --model $TAALMODEL_DIR/$TAALMODEL_NAAM.gguf --host 127.0.0.1 --port $TAALMODEL_POORT --ctx-size 8192 --parallel 1 --threads $DRAADJES --jinja --no-webui --no-slots
+ExecStart=$TAALMODEL_DIR/llama/llama-server --model $TAALMODEL_DIR/$TAALMODEL_NAAM.gguf --host 127.0.0.1 --port $TAALMODEL_POORT --ctx-size 8192 --parallel 1 --threads $DRAADJES $LLAMA_ZUINIG --jinja --no-webui --no-slots
 Restart=on-failure
 RestartSec=5
 Nice=10

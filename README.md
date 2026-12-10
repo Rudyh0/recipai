@@ -174,12 +174,12 @@ De vertaler hierboven werkt per zin en blijft daardoor soms letterlijk. Daarom i
   |---|---|---|---|
   | snelle vertaler (OPUS-MT) | 65 | een paar seconden | ±0,6 GB |
   | Gemma 4 E4B | 74 | ±40 s | ±5 GB |
-  | Gemma 3 12B (het vorige model) | 72 | ±2 min | ±7,3 GB |
-  | Gemma 4 12B | 75 | ±2 min | ±7,1 GB |
+  | Gemma 3 12B (het vorige model) | 74 | ±2 min | ±7,3 GB |
+  | Gemma 4 12B | 75 | ±1,7 min | ±7,1 GB |
 
-  TranslateGemma (4B en 12B), Gemma 4 E2B en EuroLLM 9B scoorden lager of waren trager; Qwen en Gemma 2 schreven eerder al slechter Nederlands of rekenden maten om.
+  Gemma 4 E4B is dus even goed als het vorige model, maar drie keer zo snel en met de helft van het geheugen. TranslateGemma (4B en 12B), Gemma 4 E2B en EuroLLM 9B scoorden lager of waren trager; Qwen en Gemma 2 schreven eerder al slechter Nederlands of rekenden maten om. (Met de oude vraag aan het model haalde Gemma 3 12B 72: de vraag noemt nu hoeveel regels er terug moeten komen en laat zien hoe een stap in de gebiedende wijs gaat.)
 - **Eigen release:** llama-server (Linux x64 en arm64) en Gemma 4 staan in de release [`taalmodel-v2`](https://github.com/Rudyh0/recipai/releases/tag/taalmodel-v2), Gemma 3 (voor installaties die dat al hebben) in [`taalmodel-v1`](https://github.com/Rudyh0/recipai/releases/tag/taalmodel-v1), in stukken onder 2 GB; `server/recipai/taalmodel.json` pint de SHA-256 van elk stuk vast. Een onderbroken download gaat verder waar hij was. Gemma 4 valt onder Apache 2.0, Gemma 3 onder de [Gemma Terms of Use](https://ai.google.dev/gemma/terms) (zie `GEMMA-TERMS.txt` in `taalmodel-v1`), llama.cpp onder MIT.
-- **Rustig voor de andere apps:** de dienst draait met lage prioriteit (Nice, CPUWeight), met een geheugenlimiet en één kern vrij.
+- **Rustig voor de andere apps:** de dienst draait met lage prioriteit (Nice, CPUWeight), met een geheugenlimiet en één kern vrij, en zonder extra cache van oude vragen. Op een server onder 16 GB blijven de gewichten in het modelbestand (`--no-repack`): Gemma 4 E4B gebruikt dan ±0,5 GB eigen geheugen in plaats van ±3 GB (de rest is het modelbestand, dat het systeem kan vrijgeven als het krap wordt), en is maar een paar procent trager.
 
 Beveiliging in het kort: wachtwoorden met scrypt, sessies in een HttpOnly-cookie, bescherming tegen CSRF, snelheidslimieten op inloggen en uitlezen, een strenge Content-Security-Policy, en de server kan geen adressen in het eigen netwerk ophalen (ook niet via doorverwijzingen).
 

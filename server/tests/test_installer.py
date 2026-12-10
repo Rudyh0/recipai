@@ -77,6 +77,12 @@ class Installer(unittest.TestCase):
         self.assertEqual(k(16000, 4, taalmodel="uit", cfg="uit"), ("uit", "", False))
         self.assertEqual(k(7800, 4, taalmodel="auto", cfg="auto"), ("auto", "", False))  # stond al aan: blijft zo
 
+    def test_taalmodel_zuinig_met_geheugen(self):
+        regel = next(r for r in self.sh.split("\n") if "llama-server --model" in r)
+        self.assertIn("$LLAMA_ZUINIG", regel)
+        self.assertIn('LLAMA_ZUINIG="--cache-ram 0"', self.sh)
+        self.assertIn('LLAMA_ZUINIG="$LLAMA_ZUINIG --no-repack"', self.sh)
+
     def test_updatescript_is_geldig(self):
         script = updatescript(self.sh)
         self.assertTrue(script.startswith("#!/usr/bin/env bash\n"))
