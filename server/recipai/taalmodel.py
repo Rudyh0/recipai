@@ -517,6 +517,7 @@ def haal_model(naam_, doelmap, man=None, toon=_toon):
                     stand["getoond"] = pct
                     toon(f"  {pct}%")
 
+            basis = info.get("release") or man["release"]  # een model kan in een andere (nieuwere) release staan
             klaar = 0
             for deel in info["delen"]:
                 if klaar + deel["grootte"] <= gecontroleerd:
@@ -524,7 +525,7 @@ def haal_model(naam_, doelmap, man=None, toon=_toon):
                     continue
                 for poging in range(4):
                     try:
-                        _download(f"{man['release']}/{deel['bestand']}", f, deel["sha256"], voortgang=voortgang)
+                        _download(f"{basis}/{deel['bestand']}", f, deel["sha256"], voortgang=voortgang)
                         break
                     except TaalmodelFout:
                         stand["n"] = f.tell()

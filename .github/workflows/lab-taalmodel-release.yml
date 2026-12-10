@@ -107,7 +107,8 @@ jobs:
           import os
           from huggingface_hub import hf_hub_download, list_repo_files
           repo, patroon = os.environ["MODEL"].split("|")
-          f = sorted(x for x in list_repo_files(repo) if x.endswith(".gguf") and patroon.lower() in x.lower() and "-of-" not in x)[0]
+          f = sorted(x for x in list_repo_files(repo) if x.endswith(".gguf") and patroon.lower() in x.lower() and "-of-" not in x
+                     and not any(y in x.lower() for y in ("mmproj", "mtp-", "/mtp")))[0]
           p = hf_hub_download(repo, f, local_dir="/tmp/model")
           os.replace(p, f"/tmp/model/{os.environ['NAAM']}.gguf")
           open("/tmp/model/bronbestand.txt", "w").write(f"{repo}/{f}")
