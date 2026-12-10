@@ -289,7 +289,7 @@ class NepRelease:
         for naam, data in bestanden.items():
             with open(os.path.join(self.map, naam), "wb") as f:
                 f.write(data)
-        self.aanvragen = []
+        self.aanvragen, self.paden = [], []
         self.kapot = set()
         nep = self
 
@@ -300,6 +300,7 @@ class NepRelease:
             def do_GET(self):
                 naam = self.path.rsplit("/", 1)[-1]
                 nep.aanvragen.append(naam)
+                nep.paden.append(self.path)
                 pad = os.path.join(nep.map, naam)
                 if not os.path.isfile(pad):
                     self.send_response(404)
@@ -365,6 +366,16 @@ class Ophalen(unittest.TestCase):
         self.assertIsNone(TM.kies(4000, 4, 50_000, self.man))
         self.man["modellen"][1]["auto"] = False  # alleen op verzoek
         self.assertIsNone(TM.kies(7800, 4, 50_000, self.man))
+
+    def test_model_uit_een_eigen_release(self):
+        """Een model kan in een andere release staan dan llama-server (een ouder model blijft in de oude release)."""
+        self.man["modellen"][1]["release"] = self.rel.url + "-v1"
+        TM.haal_model("proef", self.doel, self.man, toon=self.stil)
+        modelpaden = [p for p in self.rel.paden if ".gguf." in p]
+        self.assertEqual(len(modelpaden), len(self.delen))
+        self.assertTrue(all(p.startswith("/download-v1/") for p in modelpaden), modelpaden)
+        TM.haal_server(self.doel, self.man)
+        self.assertTrue(any(p.startswith("/download/llama-server") for p in self.rel.paden))
 
     def test_model_in_stukken(self):
         pad = TM.haal_model("proef", self.doel, self.man, toon=self.stil)
@@ -434,8 +445,10 @@ class Ophalen(unittest.TestCase):
             self.assertEqual(sum(d["grootte"] for d in m["delen"]), m["grootte"])
             self.assertTrue(all(len(d["sha256"]) == 64 for d in m["delen"]))
             self.assertTrue(all(d["grootte"] < 2 * 1024 ** 3 for d in m["delen"]))
-        mins = [m["min_geheugen_mb"] for m in man["modellen"]]
+        auto = [m for m in man["modellen"] if m.get("auto", True)]
+        mins = [m["min_geheugen_mb"] for m in auto]
         self.assertEqual(mins, sorted(mins, reverse=True))  # beste (grootste) eerst
+        self.assertTrue(auto, "minstens één model dat de installer zelf kiest")
 
 
 # ----------------------------------------------------------------------------- de API: snel, daarna verfijnd

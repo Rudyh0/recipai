@@ -35,6 +35,48 @@ class Installer(unittest.TestCase):
         self.assertIsNotNone(m)
         self.assertEqual(m.group(1), web.CSP)
 
+    def test_drempel_taalmodel_gelijk_aan_de_manifest(self):
+        """De installer vraagt naar het taalmodel vanaf wat het kleinste model nodig heeft (voordat de code er is)."""
+        from recipai import taalmodel
+        auto = [m for m in taalmodel.manifest()["modellen"] if m.get("auto", True)]
+        geheugen = int(re.search(r"^TM_MIN_GEHEUGEN=(\d+)$", self.sh, re.M).group(1))
+        kernen = int(re.search(r"^TM_MIN_KERNEN=(\d+)$", self.sh, re.M).group(1))
+        self.assertEqual(geheugen, min(m["min_geheugen_mb"] for m in auto))
+        self.assertEqual(kernen, min(m.get("min_kernen", 1) for m in auto))
+
+    def keuze_taalmodel(self, geheugen, kernen, taalmodel="", arg="", cfg=None, gevraagd=None, antwoord="j"):
+        """Draai het stuk van de installer dat beslist over het taalmodel, met nep-hulpjes. Geeft (TAALMODEL, GEVRAAGD)."""
+        regels = self.sh.split("\n")
+        begin = next(i for i, r in enumerate(regels) if r.startswith('KERNEN="$(nproc'))
+        eind = next(i for i, r in enumerate(regels) if r.startswith('if [ "$TAALMODEL" = "uit" ]; then ok "Taalmodel'))
+        stuk = "\n".join(regels[begin:eind]).replace('KERNEN="$(nproc 2>/dev/null || echo 1)"', f"KERNEN={kernen}")
+        env = {"PATH": os.environ["PATH"], "GEHEUGEN_MB": str(geheugen), "VERTALEN": "ja", "TAALMODEL": taalmodel,
+               "TAALMODEL_ARG": arg, "TAALMODEL_GEVRAAGD": "", "ALLES_JA": "0", "HEEFT_TTY": "1", "ANTWOORD": antwoord}
+        if cfg is not None:
+            env["CFG_TAALMODEL"] = cfg
+        if gevraagd is not None:
+            env["CFG_TAALMODEL_GEVRAAGD"] = gevraagd
+        script = ("set -euo pipefail\ninfo() { :; }\nlet_op() { :; }\n"
+                  'ja_nee() { echo GEVRAAGD >&2; [ "$ANTWOORD" = j ]; }\n' + stuk +
+                  '\necho "$TAALMODEL|${TAALMODEL_GEVRAAGD:-}"\n')
+        r = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return tuple(r.stdout.strip().split("|")) + ("GEVRAAGD" in r.stderr,)
+
+    def test_wanneer_het_taalmodel_erbij_komt(self):
+        k = self.keuze_taalmodel
+        self.assertEqual(k(7800, 2), ("auto", "1", True))            # een gewone server (8 GB): nu wel gevraagd
+        self.assertEqual(k(7800, 2, antwoord="n"), ("uit", "1", True))
+        self.assertEqual(k(6000, 4), ("uit", "", False))             # te weinig geheugen: niet gevraagd
+        self.assertEqual(k(16000, 1), ("uit", "", False))            # één kern
+        self.assertEqual(k(16000, 8, arg="uit", taalmodel="uit"), ("uit", "1", False))  # zelf uitgezet met een optie
+        # Opnieuw installeren: stond hij vanzelf uit omdat er toen niets paste (onder 16 GB), dan nu opnieuw vragen
+        self.assertEqual(k(7800, 4, taalmodel="uit", cfg="uit"), ("auto", "1", True))
+        # ... maar niet als je toen al gevraagd bent (of genoeg had en zelf nee zei)
+        self.assertEqual(k(7800, 4, taalmodel="uit", cfg="uit", gevraagd="1"), ("uit", "", False))
+        self.assertEqual(k(16000, 4, taalmodel="uit", cfg="uit"), ("uit", "", False))
+        self.assertEqual(k(7800, 4, taalmodel="auto", cfg="auto"), ("auto", "", False))  # stond al aan: blijft zo
+
     def test_updatescript_is_geldig(self):
         script = updatescript(self.sh)
         self.assertTrue(script.startswith("#!/usr/bin/env bash\n"))

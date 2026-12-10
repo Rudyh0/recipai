@@ -43,11 +43,12 @@
 #                           (draait op deze server zelf; haalt eenmalig ±0,6 GB taalmodellen op)
 #    --vertaler-kwaliteit beste|hoog|snel
 #                           beste: eerst de snelle vertaling, daarna verfijnd door een eigen taalmodel dat het hele
-#                                  recept met context vertaalt (±3 of ±8 GB download; vanaf 8 GB geheugen)
+#                                  recept met context vertaalt (±5 of ±7 GB download; vanaf 8 GB geheugen)
 #                           hoog: vloeiender Nederlands, ±0,8 GB geheugen; snel: ±0,4 GB
 #                           (standaard kiest de installer op basis van het geheugen)
 #    --taalmodel auto|NAAM|uit
-#                           welk taalmodel voor "beste" (standaard auto: Gemma 3 12B vanaf 16 GB geheugen en 4 kernen;
+#                           welk taalmodel voor "beste" (standaard auto: Gemma 4 12B vanaf 16 GB geheugen en 4 kernen,
+#                           anders Gemma 4 E4B vanaf 8 GB en 2 kernen; of kies zelf: gemma-4-12b, gemma-4-e4b;
 #                           gemma-3-4b is alleen bedoeld om te testen)
 #    --browserhulp ja|nee   sites die een gewone aanvraag weigeren of het recept pas met JavaScript tonen,
 #                           openen met een eigen headless Chromium op deze server (standaard: ja)
@@ -211,6 +212,8 @@ case "$TAALMODEL" in
   *[!a-z0-9.-]*) fout "--taalmodel moet auto, uit of de naam van een model zijn (bijv. gemma-3-4b)" ;;
 esac
 if [ -n "$KWALITEIT" ] && [ -z "$TAALMODEL" ]; then TAALMODEL="uit"; fi  # hoog of snel gekozen: zonder taalmodel
+TAALMODEL_ARG="$TAALMODEL"   # wat je zelf (met een optie) koos; leeg = de installer kiest of vraagt
+TAALMODEL_GEVRAAGD=""
 
 # ------------------------------------------------------------------ controles
 
@@ -433,22 +436,40 @@ fi
 # Beste vertaling: een eigen taalmodel (llama.cpp met een open model) dat het hele recept in één keer vertaalt, met de
 # context erbij. Draait als eigen dienst op deze server (alleen intern) en verfijnt de snelle vertaling op de achtergrond.
 KERNEN="$(nproc 2>/dev/null || echo 1)"
+# Wat het kleinste taalmodel nodig heeft (Gemma 4 E4B; het grotere Gemma 4 12B vanaf 16 GB en 4 kernen). Gelijk aan
+# server/recipai/taalmodel.json: dat controleert de test. De installer kiest straks het beste model dat past.
+TM_MIN_GEHEUGEN=7000
+TM_MIN_KERNEN=2
+[ -n "$TAALMODEL_ARG" ] && TAALMODEL_GEVRAAGD=1
 if [ "$VERTALEN" != "ja" ]; then
   TAALMODEL="uit"
-elif [ -z "$TAALMODEL" ]; then
-  if [ "$GEHEUGEN_MB" -ge 15000 ] && [ "$KERNEN" -ge 4 ]; then
-    if [ "$ALLES_JA" = 1 ] || [ "$HEEFT_TTY" = 0 ]; then
-      TAALMODEL="auto"
+else
+  # Stond het taalmodel eerder vanzelf uit omdat er toen niets paste (vroeger was 16 GB nodig), dan nu opnieuw kijken.
+  if [ "$TAALMODEL" = "uit" ] && [ -z "$TAALMODEL_ARG" ] && [ "${CFG_TAALMODEL:-}" = "uit" ] && [ "${CFG_TAALMODEL_GEVRAAGD:-}" != 1 ] \
+     && { [ "$GEHEUGEN_MB" -lt 15000 ] || [ "$KERNEN" -lt 4 ]; } \
+     && [ "$GEHEUGEN_MB" -ge "$TM_MIN_GEHEUGEN" ] && [ "$KERNEN" -ge "$TM_MIN_KERNEN" ]; then
+    TAALMODEL=""
+  fi
+  if [ -z "$TAALMODEL" ]; then
+    if [ "$GEHEUGEN_MB" -ge "$TM_MIN_GEHEUGEN" ] && [ "$KERNEN" -ge "$TM_MIN_KERNEN" ]; then
+      TAALMODEL_GEVRAAGD=1
+      if [ "$ALLES_JA" = 1 ] || [ "$HEEFT_TTY" = 0 ]; then
+        TAALMODEL="auto"
+      else
+        info "Voor de beste vertaling kan RecipAI een eigen taalmodel draaien (llama.cpp met Gemma 4) dat het hele recept"
+        info "in één keer vertaalt en de context snapt. De snelle vertaling staat er meteen; het taalmodel verfijnt hem."
+        if [ "$GEHEUGEN_MB" -ge 15000 ] && [ "$KERNEN" -ge 4 ]; then
+          info "Eenmalig ±7,1 GB ophalen (Gemma 4 12B); tijdens het vertalen ±8,5 GB geheugen. Alles blijft op deze server."
+        else
+          info "Eenmalig ±5 GB ophalen (Gemma 4 E4B); tijdens het vertalen ±6 GB geheugen. Alles blijft op deze server."
+        fi
+        if ja_nee "Beste vertaling met een eigen taalmodel?" "j"; then TAALMODEL="auto"; else TAALMODEL="uit"; fi
+      fi
     else
-      info "Voor de beste vertaling kan RecipAI een eigen taalmodel draaien (llama.cpp met Gemma) dat het hele recept"
-      info "in één keer vertaalt en de context snapt. De snelle vertaling staat er meteen; het taalmodel verfijnt hem."
-      info "Eenmalig ±7,3 GB ophalen; tijdens het vertalen ±8,5 GB geheugen. Alles blijft op deze server."
-      if ja_nee "Beste vertaling met een eigen taalmodel?" "j"; then TAALMODEL="auto"; else TAALMODEL="uit"; fi
+      TAALMODEL="uit"
+      info "Het taalmodel voor de beste vertaling heeft minstens 7 GB geheugen (een server met 8 GB) en 2 processorkernen nodig;"
+      info "deze server heeft $(awk "BEGIN { printf \"%.1f\", $GEHEUGEN_MB / 1024 }") GB en $KERNEN kernen. De snelle vertaler blijft (en die is ook goed)."
     fi
-  else
-    TAALMODEL="uit"
-    info "Het taalmodel voor de beste vertaling heeft minstens 16 GB geheugen en 4 processorkernen nodig;"
-    info "deze server heeft $(awk "BEGIN { printf \"%.1f\", $GEHEUGEN_MB / 1024 }") GB en $KERNEN kernen. De snelle vertaler blijft (en die is ook goed)."
   fi
 fi
 if [ "$TAALMODEL" = "uit" ]; then ok "Taalmodel voor de beste vertaling: nee"; else ok "Taalmodel voor de beste vertaling: ja ($TAALMODEL)"; fi
@@ -587,7 +608,7 @@ sys.exit(0 if any(x["naam"] == sys.argv[1] for x in m["modellen"]) else 1)' "$TA
   if [ -z "$TAALMODEL_NAAM" ] || [ "$TAALMODEL_NAAM" = "geen" ]; then
     install -d -m 755 "$TAALMODEL_DIR"
     VRIJ_GB="$(df -Pm "$TAALMODEL_DIR" | awk 'NR == 2 { printf "%.1f", $4 / 1024 }')"
-    let_op "Geen taalmodel neergezet: het grote model heeft 16 GB geheugen, 4 kernen en ±9 GB vrije schijfruimte nodig."
+    let_op "Geen taalmodel neergezet: het kleinste model (Gemma 4 E4B) heeft 7 GB geheugen, 2 kernen en ±6,5 GB vrije schijfruimte nodig."
     info "Deze server: $(awk "BEGIN { printf \"%.1f\", $GEHEUGEN_MB / 1024 }") GB geheugen, $KERNEN kernen, $VRIJ_GB GB vrij in $(dirname "$TAALMODEL_DIR"). De snelle vertaler blijft."
     rmdir "$TAALMODEL_DIR" 2>/dev/null || true
     TAALMODEL_NAAM=""
@@ -632,6 +653,7 @@ mkdir -p "$CONFIG_DIR"
   printf 'CFG_BROWSER_POORT=%q\n' "$BROWSER_POORT"
   printf 'CFG_TAALMODEL=%q\n' "${TAALMODEL:-uit}"
   printf 'CFG_TAALMODEL_NAAM=%q\n' "$TAALMODEL_NAAM"
+  printf 'CFG_TAALMODEL_GEVRAAGD=%q\n' "${TAALMODEL_GEVRAAGD:-${CFG_TAALMODEL_GEVRAAGD:-0}}"
   printf 'CFG_TAALMODEL_POORT=%q\n' "$TAALMODEL_POORT"
   printf 'CFG_TAALMODEL_DIR=%q\n' "$TAALMODEL_DIR"
 } > "$CONFIG"

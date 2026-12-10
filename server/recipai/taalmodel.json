@@ -1,23 +1,85 @@
 {
- "release": "https://github.com/Rudyh0/recipai/releases/download/taalmodel-v1",
- "llama_cpp": "b13101",
+ "release": "https://github.com/Rudyh0/recipai/releases/download/taalmodel-v2",
+ "llama_cpp": "b13145",
  "server": {
   "x64": {
    "bestand": "llama-server-linux-x64.tar.gz",
-   "sha256": "a6e278fdda52876986086a5dc37ee1b2eeb0ce93e9b20864eac8c70e16931584",
-   "grootte": 18768743
+   "sha256": "73586e04283377eb48ee6fbbe12fde30a71dd26612b88d33e52d363cc3901dce",
+   "grootte": 18796821
   },
   "arm64": {
    "bestand": "llama-server-linux-arm64.tar.gz",
-   "sha256": "70f8dad68bb644741a6a9374db1481a1e0cd2d7be217e87f62e47ab90c42d90f",
-   "grootte": 4347274
+   "sha256": "9432754550c008efeda7440a496d2ef2bef89500e7c9fff270388fbde0363602",
+   "grootte": 4345551
   }
  },
  "licenties": {
   "llama.cpp": "MIT",
-  "Gemma": "Gemma Terms of Use (ai.google.dev/gemma/terms); zie GEMMA-TERMS.txt in de release"
+  "Gemma 4": "Apache-2.0 (gemma-4-12b, gemma-4-e4b)",
+  "Gemma": "Gemma Terms of Use (ai.google.dev/gemma/terms) voor gemma-3-12b en gemma-3-4b; zie GEMMA-TERMS.txt in de release taalmodel-v1"
  },
  "modellen": [
+  {
+   "naam": "gemma-4-12b",
+   "bron": "unsloth/gemma-4-12b-it-GGUF/gemma-4-12b-it-Q4_K_M.gguf",
+   "licentie": "Apache-2.0",
+   "grootte": 7121861440,
+   "sha256": "0a270ec9fe6b34f4a0d33992b6135117b484ebc4766ab76b51d4ae8c457e4c42",
+   "delen": [
+    {
+     "bestand": "gemma-4-12b.gguf.deel00",
+     "sha256": "88b08a75e70545eaa71c6f89671dce0d0881f1f76cc0ba4b6f295b255e2cc8d3",
+     "grootte": 1992294400
+    },
+    {
+     "bestand": "gemma-4-12b.gguf.deel01",
+     "sha256": "79b04c943aeaba32ffdebb9167b080a089e569a29e6f1ee5b66d03c28617644e",
+     "grootte": 1992294400
+    },
+    {
+     "bestand": "gemma-4-12b.gguf.deel02",
+     "sha256": "30b34a12f098dc0d8129f1b5f4a1caebcf26dfe518cf798453d804ae4d260912",
+     "grootte": 1992294400
+    },
+    {
+     "bestand": "gemma-4-12b.gguf.deel03",
+     "sha256": "3f5559c17002cd8b1413545065bf5653d37ff5e1c008449d145e2209962e572a",
+     "grootte": 1144978240
+    }
+   ],
+   "min_geheugen_mb": 15000,
+   "min_kernen": 4,
+   "auto": true,
+   "beschrijving": "Gemma 4 12B (Q4_K_M): de beste kwaliteit; ±8,5 GB geheugen tijdens het vertalen"
+  },
+  {
+   "naam": "gemma-4-e4b",
+   "bron": "unsloth/gemma-4-E4B-it-GGUF/gemma-4-E4B-it-Q4_K_M.gguf",
+   "licentie": "Apache-2.0",
+   "grootte": 4977171584,
+   "sha256": "85a896a047553e842f25297ee5b031d64ff30147d9c4af17b1e4b394cd1fab87",
+   "delen": [
+    {
+     "bestand": "gemma-4-e4b.gguf.deel00",
+     "sha256": "fcc2e4a26f6d46089eca4c7669b0293e15dff14b6cb485e61ef92a743f84958b",
+     "grootte": 1992294400
+    },
+    {
+     "bestand": "gemma-4-e4b.gguf.deel01",
+     "sha256": "334422ab0f8b59ac6cc77e56d850d75a3ed6da2851b14579f51ca08452ddbd42",
+     "grootte": 1992294400
+    },
+    {
+     "bestand": "gemma-4-e4b.gguf.deel02",
+     "sha256": "9d3a520890e7bb799232f23873ced07dde0672c7866c5d6a49dafeb4de72ccb7",
+     "grootte": 992582784
+    }
+   ],
+   "min_geheugen_mb": 7000,
+   "min_kernen": 2,
+   "auto": true,
+   "beschrijving": "Gemma 4 E4B (Q4_K_M): even goed als Gemma 3 12B en 3 à 4 keer sneller; past vanaf 8 GB geheugen"
+  },
   {
    "naam": "gemma-3-12b",
    "bron": "bartowski/google_gemma-3-12b-it-GGUF/google_gemma-3-12b-it-Q4_K_M.gguf",
@@ -48,8 +110,9 @@
    ],
    "min_geheugen_mb": 15000,
    "min_kernen": 4,
-   "auto": true,
-   "beschrijving": "Gemma 3 12B (Q4_K_M): de beste kwaliteit; ±8,5 GB geheugen tijdens het vertalen"
+   "auto": false,
+   "beschrijving": "Gemma 3 12B (Q4_K_M): het vorige model; blijft werken waar het al staat",
+   "release": "https://github.com/Rudyh0/recipai/releases/download/taalmodel-v1"
   },
   {
    "naam": "gemma-3-4b",
@@ -72,7 +135,8 @@
    "min_geheugen_mb": 7000,
    "min_kernen": 2,
    "auto": false,
-   "beschrijving": "Gemma 3 4B (Q4_K_M): alleen om te testen (snel installeren); verzint soms iets, niet aanbevolen"
+   "beschrijving": "Gemma 3 4B (Q4_K_M): alleen om te testen (snel installeren); verzint soms iets, niet aanbevolen",
+   "release": "https://github.com/Rudyh0/recipai/releases/download/taalmodel-v1"
   }
  ]
 }

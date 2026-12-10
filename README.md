@@ -33,7 +33,7 @@ De installer vraagt naar het domein (bijvoorbeeld `recipai.rudymedia.nl`), of he
 - nginx en HTTPS (Let's Encrypt, of een eigen certificaat achter Cloudflare in de modus **Full**);
 - de website in `/var/www/recipai` en de server in `/opt/recipai` (Python 3 uit Ubuntu; alleen de vertaler krijgt een eigen omgeving in `/opt/recipai/venv` met `ctranslate2` en `sentencepiece`);
 - de taalmodellen van de vertaler in `/var/lib/recipai/modellen`, opgehaald uit de release van RecipAI zelf en gecontroleerd met een SHA-256;
-- met 16 GB geheugen of meer: het taalmodel voor de beste vertaling (llama.cpp met Gemma 3 12B, ±7,3 GB) in `/opt/recipai/taalmodel`, als eigen dienst `recipai-taalmodel` onder een eigen gebruiker, alleen op `127.0.0.1` en met een sleutel;
+- vanaf een server met 8 GB geheugen: het taalmodel voor de beste vertaling (llama.cpp met Gemma 4 E4B, ±5 GB; vanaf 16 GB en 4 kernen Gemma 4 12B, ±7,1 GB) in `/opt/recipai/taalmodel`, als eigen dienst `recipai-taalmodel` onder een eigen gebruiker, alleen op `127.0.0.1` en met een sleutel;
 - de browserhulp: Chromium (via Playwright) in `/opt/recipai/browsers`, als eigen dienst `recipai-browser` onder een eigen gebruiker. Die mag alleen naar publieke adressen (poort 80 en 443), nooit naar het eigen netwerk;
 - de server draait als eigen systeemgebruiker op `127.0.0.1`, afgeschermd met systemd;
 - elke nacht een back-up van de database (14 dagen bewaard);
@@ -48,7 +48,7 @@ curl -fsSL https://raw.githubusercontent.com/Rudyh0/recipai/main/install.sh | su
   --domein recipai.rudymedia.nl --cloudflare ja --registratie ja --ai uit --ja
 ```
 
-Foto's lezen staat aan vanaf 1,2 GB geheugen (uitzetten: `--lezen nee`); PDF's met tekst en Word-bestanden lezen gaat altijd. Zonder vertaler: `--vertalen nee`. De kwaliteit kiest de installer zelf op basis van het geheugen; zelf kiezen kan met `--vertaler-kwaliteit beste` (met het taalmodel), `hoog` (vloeiender, ±0,8 GB geheugen) of `snel` (±0,4 GB). Het taalmodel kiest de installer ook zelf (`--taalmodel auto`): Gemma 3 12B vanaf 16 GB geheugen en 4 processorkernen. Op een kleinere server blijft de snelle vertaler. Er is ook een klein model (`--taalmodel gemma-3-4b`, ±2,5 GB, vanaf 8 GB geheugen), maar dat is alleen bedoeld om te testen: het verzint soms iets (limoen in plaats van citroen), dus raad ik het niet aan. Uitzetten: `--taalmodel uit`. Zonder browserhulp: `--browserhulp nee`.
+Foto's lezen staat aan vanaf 1,2 GB geheugen (uitzetten: `--lezen nee`); PDF's met tekst en Word-bestanden lezen gaat altijd. Zonder vertaler: `--vertalen nee`. De kwaliteit kiest de installer zelf op basis van het geheugen; zelf kiezen kan met `--vertaler-kwaliteit beste` (met het taalmodel), `hoog` (vloeiender, ±0,8 GB geheugen) of `snel` (±0,4 GB). Het taalmodel kiest de installer ook zelf (`--taalmodel auto`): Gemma 4 12B vanaf 16 GB geheugen en 4 processorkernen, anders Gemma 4 E4B vanaf een server met 8 GB (7 GB vrij te gebruiken) en 2 kernen. Zelf kiezen kan met `--taalmodel gemma-4-12b` of `--taalmodel gemma-4-e4b` (dat is ook op een grote server een goede keus als je de verfijnde vertaling sneller wilt). Op een kleinere server blijft de snelle vertaler. Stond het taalmodel bij een eerdere installatie uit omdat er toen niets paste (vroeger was 16 GB nodig), draai de installer dan opnieuw: hij vraagt het nu opnieuw. Uitzetten: `--taalmodel uit`. Zonder browserhulp: `--browserhulp nee`.
 
 Met AI-hulp via Claude: `--ai anthropic --ai-sleutel sk-ant-...`. Met Ollama op dezelfde server: `--ai openai --ai-url http://127.0.0.1:11434/v1 --ai-model llama3.1`.
 
@@ -163,12 +163,22 @@ De modellen staan in de release [`vertaalmodellen-v1`](https://github.com/Rudyh0
 
 ### De beste vertaling: een eigen taalmodel
 
-De vertaler hierboven werkt per zin en blijft daardoor soms letterlijk. Daarom is er een tweede laag: een open taalmodel ([Gemma 3](https://ai.google.dev/gemma) via [llama.cpp](https://github.com/ggml-org/llama.cpp)) dat het hele recept in één keer vertaalt, als een Nederlandse kookboekredacteur.
+De vertaler hierboven werkt per zin en blijft daardoor soms letterlijk. Daarom is er een tweede laag: een open taalmodel ([Gemma 4](https://ai.google.dev/gemma) via [llama.cpp](https://github.com/ggml-org/llama.cpp)) dat het hele recept in één keer vertaalt, als een Nederlandse kookboekredacteur.
 
 - **Eerst snel, dan beter:** je ziet de snelle vertaling meteen; op de achtergrond vertaalt het taalmodel het hele recept ("· wordt verfijnd…") en daarna verschijnt de betere versie. Sla je het recept intussen op, dan wordt ook de opgeslagen versie bijgewerkt. Lange recepten gaan in stukken, met de titel als context.
 - **Maten blijven heel:** maten, temperaturen en afmetingen gaan als code naar het model (`{A}`), zodat het niets kan omrekenen. Per regel wordt gecontroleerd of alle getallen en codes er precies zo in staan, of er geen Engels is blijven staan en of er niets herhaald of weggelaten is. Een regel die niet klopt houdt de snelle vertaling.
-- **Getest:** in het lab (zie `lab/llamacpp_proef.py`) kwamen bij Gemma 3 12B 82 en bij 4B 83 van de 86 regels van zeven recepten in vijf talen door de controle. Qwen, EuroLLM en Gemma 2 schreven slechter Nederlands of rekenden maten om ondanks de instructie. Het kleine model verzint vaker iets (een tortilla met varkensvlees, limoen in plaats van citroen); dat is alleen voor tests. Een recept duurt met het grote model op 4 processorkernen 1,5 tot 5 minuten.
-- **Eigen release:** llama-server (Linux x64 en arm64) en de modellen staan in de release [`taalmodel-v1`](https://github.com/Rudyh0/recipai/releases/tag/taalmodel-v1), in stukken onder 2 GB; `server/recipai/taalmodel.json` pint de SHA-256 van elk stuk vast. Een onderbroken download gaat verder waar hij was. Gemma valt onder de [Gemma Terms of Use](https://ai.google.dev/gemma/terms) (zie `GEMMA-TERMS.txt` in de release), llama.cpp onder MIT.
+- **Regels overgeslagen?** Laat het model regels weg (soms de titel en alle ingrediënten), dan vraagt RecipAI die nog een keer apart, met de titel erbij.
+- **Getest:** het lab (`lab/llamacpp_proef.py`) vertaalt zeven recepten in vijf talen en vergelijkt de uitkomst met Nederlandse referentievertalingen (`lab/referenties.json`, chrF: hoe hoger, hoe dichter bij een goede vertaling). Op 4 processorkernen:
+
+  | Model | chrF | Tijd per recept | Download |
+  |---|---|---|---|
+  | snelle vertaler (OPUS-MT) | 65 | een paar seconden | ±0,6 GB |
+  | Gemma 4 E4B | 74 | ±40 s | ±5 GB |
+  | Gemma 3 12B (het vorige model) | 72 | ±2 min | ±7,3 GB |
+  | Gemma 4 12B | 75 | ±2 min | ±7,1 GB |
+
+  TranslateGemma (4B en 12B), Gemma 4 E2B en EuroLLM 9B scoorden lager of waren trager; Qwen en Gemma 2 schreven eerder al slechter Nederlands of rekenden maten om.
+- **Eigen release:** llama-server (Linux x64 en arm64) en Gemma 4 staan in de release [`taalmodel-v2`](https://github.com/Rudyh0/recipai/releases/tag/taalmodel-v2), Gemma 3 (voor installaties die dat al hebben) in [`taalmodel-v1`](https://github.com/Rudyh0/recipai/releases/tag/taalmodel-v1), in stukken onder 2 GB; `server/recipai/taalmodel.json` pint de SHA-256 van elk stuk vast. Een onderbroken download gaat verder waar hij was. Gemma 4 valt onder Apache 2.0, Gemma 3 onder de [Gemma Terms of Use](https://ai.google.dev/gemma/terms) (zie `GEMMA-TERMS.txt` in `taalmodel-v1`), llama.cpp onder MIT.
 - **Rustig voor de andere apps:** de dienst draait met lage prioriteit (Nice, CPUWeight), met een geheugenlimiet en één kern vrij.
 
 Beveiliging in het kort: wachtwoorden met scrypt, sessies in een HttpOnly-cookie, bescherming tegen CSRF, snelheidslimieten op inloggen en uitlezen, een strenge Content-Security-Policy, en de server kan geen adressen in het eigen netwerk ophalen (ook niet via doorverwijzingen).

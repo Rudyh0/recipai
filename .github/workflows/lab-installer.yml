@@ -15,9 +15,9 @@ jobs:
       matrix:
         include:
           - os: ubuntu-22.04
-            taalmodel: auto        # kiest zelf: op deze runner (16 GB, 4 kernen) het grote model
+            taalmodel: auto         # kiest zelf: op deze runner (16 GB, 4 kernen) het grote model (Gemma 4 12B)
           - os: ubuntu-24.04
-            taalmodel: gemma-3-4b  # het kleine model, als je er zelf om vraagt
+            taalmodel: gemma-4-e4b  # het model voor een gewone server (vanaf 8 GB), als je er zelf om vraagt
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
