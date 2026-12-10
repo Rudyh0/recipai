@@ -888,6 +888,8 @@ body.bestand-erboven::after {
 }
 @media (min-width: 1100px) {
   .beoordeel.met-foto .recipe-body { grid-template-columns: 1fr; }
+  /* in één kolom niet blijven staan: anders schuift de bereiding onder de ingrediënten door */
+  .beoordeel.met-foto .ingredients { position: static; max-height: none; }
 }
 
 /* labels (zoeken) bij een recept en in de editor */

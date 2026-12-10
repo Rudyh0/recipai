@@ -408,6 +408,8 @@ class App(unittest.TestCase):
         kiezer.value.set_files(foto)
         pg.wait_for_selector(".beoordeel-bar", timeout=120000)
         self.assertEqual(pg.locator(".beoordeel-foto img").count(), 1)
+        # Naast de foto staat het recept in één kolom: de ingrediënten scrollen mee (niet over de bereiding heen)
+        self.assertEqual(pg.eval_on_selector(".live-edit .ingredients", "e => getComputedStyle(e).position"), "static")
         # De foto is echt te zien naast het recept (niet tegengehouden door de CSP)
         pg.wait_for_function("() => { const i = document.querySelector('.beoordeel-foto img');"
                              " return i && i.complete && i.naturalWidth > 0; }", timeout=10000)
