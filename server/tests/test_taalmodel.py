@@ -49,8 +49,9 @@ class NepLlama:
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                vraag = body["messages"][-1]["content"]
-                nep.vragen.append({"vraag": vraag, "auth": self.headers.get("Authorization"), "body": body})
+                # /v1/chat/completions (een chatmodel) of /completion (TranslateGemma: een kant-en-klare opdracht)
+                vraag = body["messages"][-1]["content"] if "messages" in body else body["prompt"].replace("<end_of_turn>", "\n")
+                nep.vragen.append({"vraag": vraag, "auth": self.headers.get("Authorization"), "body": body, "pad": self.path})
                 if nep.sleutel and self.headers.get("Authorization") != f"Bearer {nep.sleutel}":
                     return self._stuur(401, {"error": "geen toegang"})
                 if nep.fout_bij and nep.fout_bij in vraag:
@@ -70,6 +71,8 @@ class NepLlama:
                     else:
                         uit = VERTALING.get(tekst, f"NL {tekst}")
                     regels.append(f"[{m.group(1)}] {uit}")
+                if "prompt" in body:
+                    return self._stuur(200, {"content": "\n".join(regels)})
                 antwoord = "<think>\n</think>\n" + "\n".join(regels)
                 self._stuur(200, {"choices": [{"message": {"role": "assistant", "content": antwoord}}]})
 
@@ -183,6 +186,27 @@ class Dienst(unittest.TestCase):
         self.assertEqual(body["temperature"], 0)
         self.assertIn("Je bent een ervaren vertaler", body["messages"][0]["content"])
         self.assertIsNone(self.llama.vragen[0]["auth"])
+
+    def test_translategemma(self):
+        """Een model dat alleen vertaalt, krijgt zijn eigen vaste opdracht met de genummerde regels (en de codes)."""
+        items = [("titel", "Greek Baked Meatballs"), ("ingr", "boneless skinless chicken breasts"), ("stap", "Preheat the oven to 400°F.")]
+        with Omgeving(RECIPAI_TAALMODEL_URL=self.llama.url, RECIPAI_TAALMODEL_NAAM="translategemma-4b", RECIPAI_TAALMODEL_STIJL=None):
+            self.assertEqual(TM.stijl(), "translategemma")
+            uit = TM.vertaal(items, "en")
+        self.assertEqual(uit[1:], ["kipfilets zonder bot en vel", "Verwarm de oven voor op 400°F."])
+        v = self.llama.vragen[0]
+        self.assertEqual(v["pad"], "/completion")
+        prompt = v["body"]["prompt"]
+        self.assertTrue(prompt.startswith("<start_of_turn>user\nYou are a professional English (en) to Dutch (nl) translator."))
+        self.assertIn("into Dutch:\n\n\n[1] Greek Baked Meatballs\n[2] boneless skinless chicken breasts\n[3] Preheat the oven to {A}.<end_of_turn>",
+                      prompt)
+        self.assertTrue(prompt.endswith("<end_of_turn>\n<start_of_turn>model\n"))
+        self.assertNotIn("Je bent een ervaren vertaler", prompt)
+        self.assertEqual((v["body"]["temperature"], v["body"]["stop"]), (0, ["<end_of_turn>"]))
+        with Omgeving(RECIPAI_TAALMODEL_NAAM="gemma-3-12b", RECIPAI_TAALMODEL_STIJL=None):
+            self.assertEqual(TM.stijl(), "chat")
+        with Omgeving(RECIPAI_TAALMODEL_NAAM="iets", RECIPAI_TAALMODEL_STIJL="translategemma"):
+            self.assertEqual(TM.stijl(), "translategemma")
 
     def test_sleutel(self):
         self.llama.sleutel = "geheim-123456789"

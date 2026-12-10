@@ -184,6 +184,35 @@ def naam():
     return os.environ.get("RECIPAI_TAALMODEL_NAAM", "lokaal")
 
 
+def stijl():
+    """Hoe het model gevraagd wil worden. "chat": een gewoon chatmodel, met uitleg over keukentermen en de regels.
+    "translategemma": een model dat alleen vertaalt (TranslateGemma) en zijn eigen, vaste opdracht kent."""
+    s = os.environ.get("RECIPAI_TAALMODEL_STIJL", "").strip().lower()
+    if s in ("chat", "translategemma"):
+        return s
+    return "translategemma" if "translategemma" in naam().lower() else "chat"
+
+
+# Engelse taalnamen, zoals TranslateGemma ze in zijn opdracht kent
+TAAL_EN = {"en": "English", "nl": "Dutch", "de": "German", "fr": "French", "es": "Spanish", "it": "Italian", "pt": "Portuguese",
+           "sv": "Swedish", "da": "Danish", "no": "Norwegian", "nb": "Norwegian Bokmål", "fi": "Finnish", "pl": "Polish",
+           "cs": "Czech", "sk": "Slovak", "hu": "Hungarian", "ro": "Romanian", "el": "Greek", "tr": "Turkish", "ru": "Russian",
+           "uk": "Ukrainian", "hr": "Croatian", "sl": "Slovenian", "bg": "Bulgarian", "ja": "Japanese", "zh": "Chinese",
+           "ko": "Korean", "ca": "Catalan", "id": "Indonesian", "vi": "Vietnamese", "th": "Thai", "ar": "Arabic",
+           "he": "Hebrew", "lt": "Lithuanian", "lv": "Latvian", "et": "Estonian"}
+
+
+def translategemma_prompt(regels, bron, doel="nl"):
+    """De vaste opdracht van TranslateGemma (uit zijn eigen sjabloon), met de genummerde regels als tekst."""
+    b, d = TAAL_EN.get(bron, bron), TAAL_EN.get(doel, doel)
+    tekst = "\n".join(regels)
+    opdracht = (f"You are a professional {b} ({bron}) to {d} ({doel}) translator. Your goal is to accurately convey the meaning "
+                f"and nuances of the original {b} text while adhering to {d} grammar, vocabulary, and cultural sensitivities.\n"
+                f"Produce only the {d} translation, without any additional explanations or commentary. Please translate "
+                f"the following {b} text into {d}:\n\n\n{tekst}")
+    return f"<start_of_turn>user\n{opdracht}<end_of_turn>\n<start_of_turn>model\n"
+
+
 _SLOT = threading.Lock()  # één recept tegelijk: het model gebruikt alle processorkernen al
 
 
@@ -207,20 +236,28 @@ def stukken(items, max_tekens=None):
 
 def _vraag(items, bron, doel, context, timeout):
     beschermd = [bescherm(t) for _, t in items]
-    berichten = [{"role": "system", "content": SYSTEEM},
-                 {"role": "user", "content": maak_vraag([(s, b) for (s, _), (b, _) in zip(items, beschermd)], bron, doel, context)}]
-    body = {"messages": berichten, "temperature": 0, "top_p": 1, "repeat_penalty": 1.05, "cache_prompt": True,
-            "max_tokens": min(4096, 128 + sum(len(t) for _, t in items)),
-            "chat_template_kwargs": {"enable_thinking": False}}
+    max_tokens = min(4096, 128 + sum(len(t) for _, t in items))
+    if stijl() == "translategemma":
+        # Alleen de genummerde regels (met de codes voor maten), in de vaste opdracht van het model
+        regels = ["[%d] %s" % (i, re.sub(r"\s+", " ", b).strip()) for i, (b, _) in enumerate(beschermd, 1)]
+        pad, body = "/completion", {"prompt": translategemma_prompt(regels, bron, doel), "temperature": 0, "top_p": 1,
+                                    "repeat_penalty": 1.05, "cache_prompt": True, "n_predict": max_tokens,
+                                    "stop": ["<end_of_turn>"]}
+    else:
+        berichten = [{"role": "system", "content": SYSTEEM},
+                     {"role": "user", "content": maak_vraag([(s, b) for (s, _), (b, _) in zip(items, beschermd)], bron, doel, context)}]
+        pad, body = "/v1/chat/completions", {"messages": berichten, "temperature": 0, "top_p": 1, "repeat_penalty": 1.05,
+                                            "cache_prompt": True, "max_tokens": max_tokens,
+                                            "chat_template_kwargs": {"enable_thinking": False}}
     kop = {"Content-Type": "application/json"}
     if os.environ.get("RECIPAI_TAALMODEL_SLEUTEL"):
         kop["Authorization"] = "Bearer " + os.environ["RECIPAI_TAALMODEL_SLEUTEL"]
-    req = urllib.request.Request(os.environ["RECIPAI_TAALMODEL_URL"].rstrip("/") + "/v1/chat/completions",
+    req = urllib.request.Request(os.environ["RECIPAI_TAALMODEL_URL"].rstrip("/") + pad,
                                  data=json.dumps(body).encode("utf-8"), headers=kop)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 (vast, lokaal adres)
             data = json.loads(r.read())
-        tekst = data["choices"][0]["message"]["content"]
+        tekst = data["content"] if pad == "/completion" else data["choices"][0]["message"]["content"]
     except (urllib.error.URLError, OSError, ValueError, KeyError, IndexError, TypeError) as e:
         raise TaalmodelFout(f"taalmodel: {e}") from e
     uit = []

@@ -46,7 +46,8 @@ jobs:
           import os
           from huggingface_hub import hf_hub_download, list_repo_files
           repo, patroon = os.environ["MODEL"].split("|")
-          bestanden = sorted(f for f in list_repo_files(repo) if f.endswith(".gguf") and patroon.lower() in f.lower())
+          bestanden = sorted(f for f in list_repo_files(repo) if f.endswith(".gguf") and patroon.lower() in f.lower()
+                             and not any(x in f.lower() for x in ("mmproj", "mtp-", "/mtp")))
           print("gevonden:", bestanden)
           eerste = None
           for f in bestanden:
@@ -60,6 +61,7 @@ jobs:
       - name: Snelle laag (OPUS-MT uit de eigen release)
         run: |
           pip install --quiet --only-binary ':all:' -r server/requirements-vertaler.txt
+          pip install --quiet sacrebleu
           cd server && RECIPAI_MODELLEN=/tmp/modellen python3 -m recipai modellen --haal kern | tail -n 3
       - name: Proef
         env:
@@ -73,7 +75,8 @@ jobs:
           tail -5 /tmp/server.log
           naam="$(echo "$MODEL" | tr '/|' '__')"
           echo "NAAM=$naam" >> "$GITHUB_ENV"
-          python3 lab/llamacpp_proef.py --naam "$MODEL" --poort 8090 --uit "llamacpp-$naam.md"
+          python3 lab/llamacpp_proef.py --naam "$MODEL" --poort 8090 --uit "llamacpp-$naam.md" --json "llamacpp-$naam.json" \
+            --model-pad "$(cat /tmp/model/pad.txt)"
       - name: Rapport in de release zetten
         if: always()
         env:
@@ -81,3 +84,4 @@ jobs:
         run: |
           gh release view lab-llm >/dev/null 2>&1 || gh release create lab-llm --title "Lab: taalmodellen als vertaler" --notes "Rapporten." --prerelease
           [ -f "llamacpp-$NAAM.md" ] && gh release upload lab-llm "llamacpp-$NAAM.md" --clobber || true
+          [ -f "llamacpp-$NAAM.json" ] && gh release upload lab-llm "llamacpp-$NAAM.json" --clobber || true
