@@ -30,6 +30,8 @@ VERTALING = {
         "Vorm van het gehaktmengsel langwerpige rolletjes van ongeveer {A}.",
     "For the sauce": "Voor de saus",
     "Simmer for 10 minutes.": "Laat 10 minuten zachtjes koken.",
+    "lean ground beef": "Magere rundergehakt",  # een taalmodel begint graag met een hoofdletter
+    "parmesan, grated": "Parmezaanse kaas, geraspt",
 }
 
 
@@ -41,6 +43,7 @@ class NepLlama:
     def __init__(self, sleutel=None, woorden=False):
         """woorden=True: elk woord wordt een Nederlands woord (zo komt elke regel door de controle), met "NL:" ervoor."""
         self.vragen, self.sleutel, self.fout_bij, self.vertraging, self.woorden = [], sleutel, None, 0, woorden
+        self.overslaan = 0  # zoveel regels aan het begin laat de eerstvolgende vraag weg (zoals Gemma 4 E4B soms doet)
         nep = self
 
         class H(BaseHTTPRequestHandler):
@@ -70,7 +73,10 @@ class NepLlama:
                         uit = re.sub(r"Step number (\d+) .*", r"Stap \1 van dit lange recept: goed roeren.", tekst)
                     else:
                         uit = VERTALING.get(tekst, f"NL {tekst}")
+                    if int(m.group(1)) <= nep.overslaan:
+                        continue
                     regels.append(f"[{m.group(1)}] {uit}")
+                nep.overslaan = 0
                 if "prompt" in body:
                     return self._stuur(200, {"content": "\n".join(regels)})
                 antwoord = "<think>\n</think>\n" + "\n".join(regels)
@@ -207,6 +213,31 @@ class Dienst(unittest.TestCase):
             self.assertEqual(TM.stijl(), "chat")
         with Omgeving(RECIPAI_TAALMODEL_NAAM="iets", RECIPAI_TAALMODEL_STIJL="translategemma"):
             self.assertEqual(TM.stijl(), "translategemma")
+
+    def test_overgeslagen_regels_nog_een_keer(self):
+        """Laat het model de titel en de ingrediënten weg, dan worden die nog een keer apart gevraagd (met de titel)."""
+        self.llama.overslaan = 2
+        items = [("titel", "Greek Baked Meatballs"), ("ingr", "boneless skinless chicken breasts"),
+                 ("stap", "Preheat the oven to 400°F."), ("stap", "Simmer for 10 minutes.")]
+        with Omgeving(RECIPAI_TAALMODEL_URL=self.llama.url, RECIPAI_TAALMODEL_SLEUTEL=None, RECIPAI_TAALMODEL_NAAM=None):
+            uit = TM.vertaal(items, "en")
+        self.assertEqual(uit, ["Griekse gehaktrolletjes uit de oven", "kipfilets zonder bot en vel",
+                               "Verwarm de oven voor op 400°F.", "Laat 10 minuten zachtjes koken."])
+        self.assertEqual(len(self.llama.vragen), 2)
+        tweede = self.llama.vragen[1]["vraag"]
+        self.assertIn("[1] Greek Baked Meatballs\n", tweede)
+        self.assertIn("[2] boneless skinless chicken breasts", tweede)
+        self.assertNotIn("Preheat", tweede)
+        self.assertIn("Geef alle 2 regels terug, van [1] tot en met [2]", tweede)
+        # Alleen een ingrediënt overgeslagen: dan gaat de titel als context mee
+        self.llama.vragen.clear()
+        self.llama.overslaan = 0
+        with Omgeving(RECIPAI_TAALMODEL_URL=self.llama.url, RECIPAI_TAALMODEL_SLEUTEL=None, RECIPAI_TAALMODEL_NAAM=None):
+            self.llama.overslaan = 2
+            uit = TM.vertaal([("ingr", "boneless skinless chicken breasts"), ("ingr", "large egg, lightly beaten"),
+                              ("titel", "Greek Baked Meatballs")], "en")
+        self.assertEqual(uit, ["kipfilets zonder bot en vel", "groot ei, losgeklopt", "Griekse gehaktrolletjes uit de oven"])
+        self.assertIn('(Dit is een deel van het recept "Greek Baked Meatballs".)', self.llama.vragen[1]["vraag"])
 
     def test_sleutel(self):
         self.llama.sleutel = "geheim-123456789"
@@ -452,6 +483,28 @@ class Takenstroom(unittest.TestCase):
     RECEPT = {"title": "Greek Baked Meatballs", "lang": "en",
               "ingredient_groups": [{"name": "", "items": ["2 boneless skinless chicken breasts", "1 large egg, lightly beaten"]}],
               "instruction_groups": [{"name": "", "steps": ["Preheat the oven to 400°F.", "Simmer for 10 minutes."]}]}
+
+    def test_hoofdletter_achter_de_hoeveelheid(self):
+        """"1 lb Magere rundergehakt" wordt "1 lb magere rundergehakt"; een eigennaam houdt zijn hoofdletter."""
+        h = T._zelfde_hoofdletter
+        self.assertEqual(h("Magere rundergehakt", "mager rundergehakt"), "magere rundergehakt")
+        self.assertEqual(h("Parmezaanse kaas", "Parmezaanse kaas"), "Parmezaanse kaas")
+        self.assertEqual(h("EL mosterd", "el mosterd"), "EL mosterd")
+        self.assertEqual(h("zout", "Zout"), "zout")
+        oud = T.VERTALER
+        T.VERTALER = type("Snel", (), {"beschikbaar": lambda self: True,
+                                       "vertaal": lambda self, items, bron, doel: [
+                                           {"lean ground beef": "mager rundergehakt",
+                                            "parmesan, grated": "Parmezaanse kaas, geraspt"}.get(t, t) for _, t in items]})()
+        try:
+            with Omgeving(RECIPAI_TAALMODEL_URL=self.llama.url, RECIPAI_TAALMODEL_NAAM="proef", RECIPAI_TRANSLATE=None):
+                rec = {"title": "Greek Baked Meatballs", "lang": "en",
+                       "ingredient_groups": [{"name": "", "items": ["1 lb lean ground beef", "50 g parmesan, grated"]}],
+                       "instruction_groups": [{"name": "", "steps": ["Simmer for 10 minutes."]}]}
+                uit = T.translate_recipe(rec, "nl", kwaliteit="beste")
+        finally:
+            T.VERTALER = oud
+        self.assertEqual(uit["ingredient_groups"][0]["items"], ["1 lb magere rundergehakt", "50 g Parmezaanse kaas, geraspt"])
 
     def test_snel_en_daarna_verfijnd(self):
         with Omgeving(RECIPAI_TAALMODEL_URL=None, RECIPAI_TRANSLATE=None):

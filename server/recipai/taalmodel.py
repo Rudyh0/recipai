@@ -49,10 +49,13 @@ SYSTEEM = (
     "4. Ingrediënten kort en zonder lidwoord (bijv. 'grote eieren, losgeklopt'). Stappen in de gebiedende wijs "
     "('Verwarm de oven voor op ...'). Kopjes kort ('Voor de saus').\n"
     "5. Eigennamen van gerechten mag je laten staan als er geen gangbare Nederlandse naam is (bijv. soutzoukakia).\n"
+    "6. Geef altijd alle regels terug, van elk onderdeel (titel, ingrediënten en bereiding), in dezelfde volgorde.\n"
     "\nVoorbeeld (alleen om de vorm te laten zien; vertaal de echte regels zelfstandig):\n"
-    "BEREIDING\n[1] Bake the tart at {A} until the edges are golden.\n[2] Roll the dough out to a {B} rectangle.\n"
+    "TITEL\n[1] Easy apple tart\nINGREDIËNTEN\n[2] puff pastry\n[3] apples, thinly sliced\n"
+    "BEREIDING\n[4] Bake the tart at {A} until the edges are golden.\n[5] Roll the dough out to a {B} rectangle.\n"
     "Het antwoord daarop:\n"
-    "[1] Bak de taart op {A} tot de randen goudbruin zijn.\n[2] Rol het deeg uit tot een rechthoek van {B}."
+    "[1] Makkelijke appeltaart\n[2] bladerdeeg\n[3] appels, in dunne plakjes\n"
+    "[4] Bak de taart op {A} tot de randen goudbruin zijn.\n[5] Rol het deeg uit tot een rechthoek van {B}."
 )
 
 _KOPPEN = {"titel": "TITEL", "tekst": "BESCHRIJVING", "ingr": "INGREDIËNTEN", "kop": None, "stap": "BEREIDING"}
@@ -77,7 +80,10 @@ def maak_vraag(items, bron, doel="nl", context=None):
         regels.append(f"[{i}] {regel}")
     taal = TAALNAAM.get(bron, "de brontaal")
     doeltaal = "het Nederlands" if doel == "nl" else "het Engels"
-    return f"Vertaal dit recept uit het {taal} naar {doeltaal}. Geef alleen de genummerde regels terug.\n" + "\n".join(regels)
+    n = len(items)
+    alles = f"Geef alle {n} regels terug, van [1] tot en met [{n}], elk met alleen de vertaling." if n > 1 else \
+        "Geef de regel terug met alleen de vertaling."
+    return f"Vertaal dit recept uit het {taal} naar {doeltaal}. {alles}\n" + "\n".join(regels)
 
 
 def lees_antwoord(tekst, n):
@@ -234,8 +240,8 @@ def stukken(items, max_tekens=None):
     return uit
 
 
-def _vraag(items, bron, doel, context, timeout):
-    beschermd = [bescherm(t) for _, t in items]
+def _stel_vraag(items, beschermd, bron, doel, context, timeout):
+    """Stuur de genummerde regels naar het model; geeft het antwoord als tekst."""
     max_tokens = min(4096, 128 + sum(len(t) for _, t in items))
     if stijl() == "translategemma":
         # Alleen de genummerde regels (met de codes voor maten), in de vaste opdracht van het model
@@ -262,8 +268,26 @@ def _vraag(items, bron, doel, context, timeout):
         raise TaalmodelFout(f"taalmodel: {e}") from e
     if vertaal.antwoorden is not None:
         vertaal.antwoorden.append(tekst)
+    return tekst
+
+
+def _vraag(items, bron, doel, context, timeout):
+    beschermd = [bescherm(t) for _, t in items]
+    teksten = lees_antwoord(_stel_vraag(items, beschermd, bron, doel, context, timeout), len(items))
+    ontbreekt = [i for i, v in enumerate(teksten) if v is None]
+    if ontbreekt:
+        # Het model sloeg regels over (soms een heel onderdeel, zoals de titel en de ingrediënten): die nog één keer
+        # apart vragen, met de titel erbij als die er niet zelf in zit.
+        deel = [items[i] for i in ontbreekt]
+        titel = context or next((t for s, t in items if s == "titel" and (s, t) not in deel), None)
+        try:
+            tweede = lees_antwoord(_stel_vraag(deel, [beschermd[i] for i in ontbreekt], bron, doel, titel, timeout), len(deel))
+        except TaalmodelFout:
+            tweede = [None] * len(deel)
+        for i, v in zip(ontbreekt, tweede):
+            teksten[i] = v
     uit = []
-    for (soort, t), (_, maten), v in zip(items, beschermd, lees_antwoord(tekst, len(items))):
+    for (soort, t), (_, maten), v in zip(items, beschermd, teksten):
         hersteld = herstel(v, maten) if v is not None else None
         goed = controleer(t, hersteld, bron, doel, kaal=v, soort=soort) if hersteld is not None else None
         uit.append(goed)

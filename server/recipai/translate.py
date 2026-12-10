@@ -153,6 +153,15 @@ def bewaarde_vertaling(recipe, target, db, kwaliteit=None):
     return db.translation_get(_sleutel(recipe, target, kwaliteit))
 
 
+def _zelfde_hoofdletter(v, voorbeeld):
+    """Een taalmodel begint een ingrediënt graag met een hoofdletter, ook als het achter de hoeveelheid komt
+    ("1 lb Magere rundergehakt"). Volg de snelle vertaling, die de bron volgt: begint die klein, dan deze ook.
+    Eigennamen ("Parmezaanse kaas") houden zo hun hoofdletter, want die heeft de snelle vertaling dan ook."""
+    if v[:1].isupper() and v[1:2].islower() and voorbeeld[:1].islower():
+        return v[0].lower() + v[1:]
+    return v
+
+
 def translate_recipe(recipe, target, db=None, kwaliteit=None):
     """Vertaal een recept. Geeft een nieuw recept terug met translated_from en lang.
     kwaliteit="beste": eerst de snelle vertaler, daarna het lokale taalmodel over het hele recept met context;
@@ -196,7 +205,7 @@ def translate_recipe(recipe, target, db=None, kwaliteit=None):
             raise TranslateError(f"translate_failed: {e}") from e
         for item, v in zip(uniq, verfijnd):
             if v:
-                done[item] = v
+                done[item] = _zelfde_hoofdletter(v, done.get(item) or item[1]) if item[0] == "ingr" else v
 
     def tr(soort, s):
         return done.get((soort, s), s) if s else s
