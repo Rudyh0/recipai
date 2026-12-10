@@ -483,6 +483,20 @@ def haal_model(naam_, doelmap, man=None, toon=_toon):
         nodig = info["grootte"] - bestaand
         vrij = shutil.disk_usage(doelmap).free
         if vrij < nodig + 300 * 1024 * 1024:
+            # Te krap: een ander (ouder) model in deze map gaat er na deze download toch uit, dus eerst dat weg
+            # (zo rekent "kies" ook). De dienst die het gebruikte, heeft de installer al stilgezet.
+            anderen = [os.path.join(doelmap, n) for n in os.listdir(doelmap)
+                       if n.endswith((".gguf", ".gguf.deel")) and not n.startswith((f"{naam_}.gguf", f".{naam_}.gguf"))]
+            if anderen and vrij + sum(os.path.getsize(x) for x in anderen) >= nodig + 300 * 1024 * 1024:
+                toon("Ruimte maken: het vorige model gaat eerst weg.")
+                for x in anderen:
+                    for y in (x, x + ".sha256"):
+                        try:
+                            os.remove(y)
+                        except OSError:
+                            pass
+                vrij = shutil.disk_usage(doelmap).free
+        if vrij < nodig + 300 * 1024 * 1024:
             raise TaalmodelFout(f"te weinig schijfruimte in {doelmap}: {nodig / 1e9:.1f} GB nodig, {vrij / 1e9:.1f} GB vrij")
         with open(tmp, "r+b" if bestaand else "w+b") as f:
             # Wat er al staat (van een onderbroken download) stuk voor stuk nalopen; vanaf het eerste foute stuk opnieuw.

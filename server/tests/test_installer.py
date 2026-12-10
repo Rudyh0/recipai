@@ -83,6 +83,13 @@ class Installer(unittest.TestCase):
         self.assertIn('LLAMA_ZUINIG="--cache-ram 0"', self.sh)
         self.assertIn('LLAMA_ZUINIG="$LLAMA_ZUINIG --no-repack"', self.sh)
 
+    def test_ander_model_eerst_de_dienst_stil(self):
+        """Wisselt het model (bijv. van Gemma 3 naar Gemma 4), dan staat de dienst stil voordat het nieuwe binnenkomt."""
+        stop = self.sh.index('systemctl stop "$NAAM-taalmodel.service"')
+        haal = self.sh.index('python3 -m recipai taalmodel --haal "$TAALMODEL_NAAM"')
+        self.assertLess(stop, haal)
+        self.assertIn('[ "$CFG_TAALMODEL_NAAM" != "$TAALMODEL_NAAM" ]', self.sh[stop - 300:stop])
+
     def test_updatescript_is_geldig(self):
         script = updatescript(self.sh)
         self.assertTrue(script.startswith("#!/usr/bin/env bash\n"))

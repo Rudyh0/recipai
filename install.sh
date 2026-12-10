@@ -1054,6 +1054,11 @@ TAALMODEL_OK=0
 if [ -n "$TAALMODEL_NAAM" ] && [ "$VERTALER_OK" = 1 ]; then
   stap "Taalmodel voor de beste vertaling ($TAALMODEL_NAAM)"
   install -d -m 755 "$TAALMODEL_DIR"
+  if [ -n "${CFG_TAALMODEL_NAAM:-}" ] && [ "$CFG_TAALMODEL_NAAM" != "$TAALMODEL_NAAM" ]; then
+    # Een ander model dan nu draait (bijv. Gemma 3 12B -> Gemma 4): de dienst eerst stilzetten, zodat het oude model
+    # zo nodig plaats kan maken voor het nieuwe. Hij start straks weer, met het nieuwe model.
+    systemctl stop "$NAAM-taalmodel.service" >/dev/null 2>&1 || true
+  fi
   info "llama.cpp en het model ophalen (eenmalig; een onderbroken download gaat later verder)..."
   if (cd "$DIENST_DIR" && python3 -m recipai taalmodel --haal "$TAALMODEL_NAAM" --map "$TAALMODEL_DIR") 2>&1 | sed 's/^/  /' \
      && LD_LIBRARY_PATH="$TAALMODEL_DIR/llama" "$TAALMODEL_DIR/llama/llama-server" --version >/dev/null 2>&1; then

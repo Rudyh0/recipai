@@ -367,6 +367,36 @@ class Ophalen(unittest.TestCase):
         self.man["modellen"][1]["auto"] = False  # alleen op verzoek
         self.assertIsNone(TM.kies(7800, 4, 50_000, self.man))
 
+    def test_ruimte_maken_voor_een_nieuw_model(self):
+        """Te krap voor het nieuwe model naast het oude: dan gaat het oude eerst weg (zoals kies() al rekende)."""
+        from collections import namedtuple
+        Schijf = namedtuple("Schijf", "total used free")
+        oud = os.path.join(self.doel, "gemma-oud.gguf")
+        with open(oud, "wb") as f:
+            f.truncate(200 * 1024 * 1024)  # een leeg (sparse) bestand van 200 MB
+        open(oud + ".sha256", "w").write("x")
+        echt = TM.shutil.disk_usage
+        TM.shutil.disk_usage = lambda pad: Schijf(0, 0, (600 if not os.path.exists(oud) else 150) * 1024 * 1024)
+        try:
+            pad = TM.haal_model("proef", self.doel, self.man, toon=self.stil)
+        finally:
+            TM.shutil.disk_usage = echt
+        self.assertEqual(open(pad, "rb").read(), self.model)
+        self.assertFalse(os.path.exists(oud) or os.path.exists(oud + ".sha256"))
+        # Ook met het oude model weg te krap: dan blijft het oude staan en volgt een duidelijke fout
+        with open(oud, "wb") as f:
+            f.truncate(10 * 1024 * 1024)
+        os.remove(pad)
+        os.remove(pad + ".sha256")
+        TM.shutil.disk_usage = lambda pad: Schijf(0, 0, 150 * 1024 * 1024)
+        try:
+            with self.assertRaises(TM.TaalmodelFout) as fout:
+                TM.haal_model("proef", self.doel, self.man, toon=self.stil)
+        finally:
+            TM.shutil.disk_usage = echt
+        self.assertIn("te weinig schijfruimte", str(fout.exception))
+        self.assertTrue(os.path.exists(oud))
+
     def test_model_uit_een_eigen_release(self):
         """Een model kan in een andere release staan dan llama-server (een ouder model blijft in de oude release)."""
         self.man["modellen"][1]["release"] = self.rel.url + "-v1"
